@@ -5,10 +5,11 @@ Enforces metadata PRE-FILTERING before similarity search (0% unauthorized retrie
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import chromadb
+from chromadb.api.client import SharedSystemClient
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -43,13 +44,29 @@ class RBACVectorStore:
 
     def __init__(
         self,
-        persist_directory: str | Path = "./chroma_db",
+        persist_directory: Optional[str | Path] = "./chroma_db",
         embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         reset: bool = False,
+        in_memory: bool = True,
     ) -> None:
-        self.persist_directory = Path(persist_directory)
-        if reset and self.persist_directory.exists():
-            shutil.rmtree(self.persist_directory)
+        self.persist_directory = Path(persist_directory) if persist_directory else None
+        self.collection_name = "enterprise_docs_rbac"
+
+        # Clear Chroma's in-process client cache so re-running Colab cells never hits stale handles
+        SharedSystemClient.clear_system_cache()
+
+        if in_memory or self.persist_directory is None:
+            # In-memory ChromaDB client: immune to SQLite readonly (code 1032) errors in Colab/Jupyter
+            client = chromadb.EphemeralClient()
+        else:
+            self.persist_directory.mkdir(parents=True, exist_ok=True)
+            client = chromadb.PersistentClient(path=str(self.persist_directory))
+
+        if reset:
+            try:
+                client.delete_collection(self.collection_name)
+            except Exception:
+                pass
 
         # 100% local embeddings — zero text sent to external embedding APIs
         self.embeddings = HuggingFaceEmbeddings(model_name=embedding_model)
@@ -59,9 +76,9 @@ class RBACVectorStore:
             separators=["\n\n", "\n", ". ", " "],
         )
         self.vectorstore = Chroma(
-            collection_name="enterprise_docs_rbac",
+            client=client,
+            collection_name=self.collection_name,
             embedding_function=self.embeddings,
-            persist_directory=str(self.persist_directory),
         )
 
     def _read_file_text(self, file_path: Path) -> str:
