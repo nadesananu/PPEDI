@@ -1,0 +1,9 @@
+SUPPLIER AGREEMENT — VENDOR D
+Supplier: Orion Wholesale Group (EIN 77-4455667)
+Contact: Marcus Lee | Email: mlee@orionwholesale.com
+Unit Price: $15.00 per unit (Normalized Price Index: 1.18x)
+Warranty: 12-month limited warranty
+SLA Delivery Time: 4 business days (SLA uptime: 98.0%)
+Payment Terms: Net 30
+Cancellation Penalty: 20% early exit fee
+Termination Notice: 60 days

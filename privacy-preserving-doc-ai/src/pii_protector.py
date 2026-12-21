@@ -1,0 +1,271 @@
+"""
+PII & Secret Detection, Tiered Pseudonymization/Redaction, and Encrypted Local Vault.
+Uses Microsoft Presidio + spaCy NER + custom enterprise regex recognizers.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set, Tuple
+
+from cryptography.fernet import Fernet
+from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer, RecognizerResult
+from presidio_analyzer.nlp_engine import NlpEngineProvider
+
+
+# Entities that should ALWAYS be hard-redacted (never restored to general prompts)
+HARD_REDACT_MAP: Dict[str, str] = {
+    "US_SSN": "[REDACTED]",
+    "BANK_ACCOUNT": "[REDACTED_BANK]",
+    "DOB_FIELD": "[REDACTED]",
+    "MEDICAL_MRN": "[REDACTED_MRN]",
+    "FINANCIAL_ACCOUNT": "[REDACTED_ACCT]",
+    "PHONE_NUMBER": "[REDACTED_PHONE]",
+    "EMAIL_ADDRESS": "[REDACTED_EMAIL]",
+}
+
+# Entities replaced with consistent reversible semantic placeholders
+PLACEHOLDER_PREFIX: Dict[str, str] = {
+    "ORGANIZATION": "ORG",
+    "VENDOR_NAME": "VENDOR",
+    "CLIENT_NAME": "CLIENT",
+    "LANDLORD_NAME": "LANDLORD",
+    "PROPERTY_ADDR": "PROPERTY",
+    "PERSON": "PERSON",
+    "EMPLOYEE_NAME": "EMP",
+    "PATIENT_NAME": "PATIENT",
+    "TAX_ID": "TAX",
+    "IP_ADDRESS": "IP",
+    "SYSTEM_NAME": "SYSTEM",
+    "PROJECT_NAME": "PROJECT",
+    "SALARY_AMOUNT": "SALARY",
+    "REVENUE_AMOUNT": "REV",
+    "CONTRACT_AMOUNT": "AMOUNT",
+    "LOCATION": "LOCATION",
+}
+
+# Which placeholder prefixes each role is allowed to re-hydrate locally
+ROLE_REHYDRATION_ALLOWLIST: Dict[str, Set[str]] = {
+    "Admin": {"ORG", "VENDOR", "CLIENT", "LANDLORD", "PROPERTY", "PERSON", "EMP", "PATIENT", "TAX", "IP", "SYSTEM", "PROJECT", "SALARY", "REV", "AMOUNT", "LOCATION"},
+    "HR_Manager": {"EMP", "PERSON", "SALARY", "ORG", "LOCATION"},
+    "Sales_Ops": {"ORG", "VENDOR", "CLIENT", "LANDLORD", "PROPERTY", "PERSON", "AMOUNT", "LOCATION"},
+    "Finance_Manager": {"ORG", "VENDOR", "CLIENT", "PROJECT", "REV", "AMOUNT", "TAX", "PERSON", "LOCATION"},
+    "Compliance_Officer": {"IP", "SYSTEM", "PERSON", "ORG"},
+    "Clinician": {"PATIENT", "PERSON"},
+    "Regular_Staff": {"ORG", "LOCATION"},
+}
+
+
+@dataclass
+class LocalTokenVault:
+    """Session-scoped AES-256 (Fernet) encrypted mapping between tokens and real values."""
+
+    _key: bytes = field(default_factory=Fernet.generate_key)
+    _token_to_cipher: Dict[str, bytes] = field(default_factory=dict)
+    _value_to_token: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    _counters: Dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._fernet = Fernet(self._key)
+
+    def get_or_create_token(self, prefix: str, raw_value: str) -> str:
+        norm_key = (prefix, raw_value.strip().lower())
+        if norm_key in self._value_to_token:
+            return self._value_to_token[norm_key]
+        count = self._counters.get(prefix, 0) + 1
+        self._counters[prefix] = count
+        token = f"[{prefix}_{count}]"
+        self._value_to_token[norm_key] = token
+        self._token_to_cipher[token] = self._fernet.encrypt(raw_value.encode("utf-8"))
+        return token
+
+    def rehydrate(self, text: str, role: str) -> Tuple[str, List[str]]:
+        """Restore tokens ONLY if the user's role is permitted to view that entity prefix."""
+        allowed = ROLE_REHYDRATION_ALLOWLIST.get(role, set())
+        restored_tokens: List[str] = []
+        output = text
+        for token, cipher in self._token_to_cipher.items():
+            prefix = token.strip("[]").rsplit("_", 1)[0]
+            if prefix in allowed and token in output:
+                plain = self._fernet.decrypt(cipher).decode("utf-8")
+                output = output.replace(token, plain)
+                restored_tokens.append(token)
+        return output, restored_tokens
+
+    def summary_counts(self) -> Dict[str, int]:
+        """Return safe entity counts (never raw PII) for audit logging."""
+        return dict(self._counters)
+
+
+class PIIProtector:
+    """
+    Hybrid PII & enterprise secret protector built on Microsoft Presidio + spaCy + custom regex rules.
+    """
+
+    def __init__(self, spacy_model: str = "en_core_web_sm") -> None:
+        provider = NlpEngineProvider(
+            nlp_configuration={
+                "nlp_engine_name": "spacy",
+                "models": [{"lang_code": "en", "model_name": spacy_model}],
+            }
+        )
+        nlp_engine = provider.create_engine()
+        self.analyzer = AnalyzerEngine(nlp_engine=nlp_engine, supported_languages=["en"])
+        self._register_enterprise_recognizers()
+
+    def _register_enterprise_recognizers(self) -> None:
+        custom_specs = [
+            # Structured IDs & Secrets (High precision)
+            ("TAX_ID", [
+                Pattern("ein", r"\b\d{2}-\d{7}\b", 0.95),
+                Pattern("gstin", r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", 0.98),
+            ]),
+            ("BANK_ACCOUNT", [
+                Pattern("bank_ac", r"(?<=Bank A/C:\s)\d{8,16}\b", 0.98),
+                Pattern("bank_ac_alt", r"(?<=Account\s#)\d{6,16}\b", 0.95),
+            ]),
+            ("FINANCIAL_ACCOUNT", [
+                Pattern("fin_acct", r"#\d{6,12}\b", 0.95),
+            ]),
+            ("MEDICAL_MRN", [
+                Pattern("mrn", r"(?<=MRN:\s)\d{5,12}\b", 0.98),
+            ]),
+            ("DOB_FIELD", [
+                Pattern("dob", r"(?<=DOB:\s)\d{4}-\d{2}-\d{2}\b", 0.98),
+            ]),
+            ("US_SSN", [
+                Pattern("ssn", r"\b\d{3}-\d{2}-\d{4}\b", 0.98),
+            ]),
+            ("IP_ADDRESS", [
+                Pattern("ipv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", 0.96),
+            ]),
+            ("SYSTEM_NAME", [
+                Pattern("snake_system", r"\b[a-z]+_[a-z]+_(?:prod|staging|dev|db)\b", 0.95),
+            ]),
+            ("PROJECT_NAME", [
+                Pattern("project", r"\bProject\s+[A-Z][a-zA-Z0-9]+\b", 0.95),
+            ]),
+            ("SALARY_AMOUNT", [
+                Pattern("salary", r"(?<=Base Salary:\s)\$[\d,]+(?:\.\d+)?", 0.98),
+            ]),
+            ("REVENUE_AMOUNT", [
+                Pattern("revenue", r"\$\d+(?:\.\d+)?[MBK]\b", 0.95),
+            ]),
+            ("CONTRACT_AMOUNT", [
+                Pattern("contract_amt", r"\$\d{2,3},\d{3}(?:\.\d+)?", 0.92),
+            ]),
+            ("VENDOR_NAME", [
+                Pattern("vendor_label", r"(?<=Vendor:\s)[A-Z][A-Za-z0-9 &.,-]+?(?=\s*(?:\||$|\n))", 0.95),
+                Pattern("supplier_label", r"(?<=Supplier:\s)[A-Z][A-Za-z0-9 &.,-]+?(?=\s*(?:\(|$|\n))", 0.95),
+            ]),
+            ("CLIENT_NAME", [
+                Pattern("client_label", r"(?<=Client:\s)[A-Z][A-Za-z0-9 &.,-]+?(?=\s*(?:\)|\(|,|$|\n))", 0.95),
+            ]),
+            ("LANDLORD_NAME", [
+                Pattern("landlord_label", r"(?<=Landlord:\s)[A-Z][A-Za-z0-9 &.,-]+?(?=\s*(?:$|\n))", 0.96),
+            ]),
+            ("PROPERTY_ADDR", [
+                Pattern("property_label", r"(?<=Property:\s)[^\n]+", 0.96),
+            ]),
+            ("EMPLOYEE_NAME", [
+                Pattern("emp_label", r"(?<=Employee:\s)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", 0.97),
+            ]),
+            ("PATIENT_NAME", [
+                Pattern("patient_label", r"(?<=Patient:\s)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", 0.97),
+            ]),
+            ("PHONE_NUMBER", [
+                Pattern("phone_simple", r"\b\d{3}-\d{4}\b", 0.90),
+            ]),
+        ]
+
+        for entity_name, patterns in custom_specs:
+            self.analyzer.registry.add_recognizer(
+                PatternRecognizer(supported_entity=entity_name, patterns=patterns)
+            )
+
+    def _resolve_overlaps(self, results: List[RecognizerResult]) -> List[RecognizerResult]:
+        """Keep highest-score / longest non-overlapping spans."""
+        sorted_res = sorted(
+            results,
+            key=lambda r: (r.score, r.end - r.start),
+            reverse=True,
+        )
+        chosen: List[RecognizerResult] = []
+        for cand in sorted_res:
+            if any(not (cand.end <= c.start or cand.start >= c.end) for c in chosen):
+                continue
+            chosen.append(cand)
+        return sorted(chosen, key=lambda r: r.start)
+
+    def sanitize(
+        self,
+        text: str,
+        vault: Optional[LocalTokenVault] = None,
+        doc_type: str = "general",
+    ) -> Tuple[str, LocalTokenVault, Dict[str, int]]:
+        """
+        Detect sensitive entities via Microsoft Presidio and replace them with
+        either hard redactions or consistent session-scoped placeholders.
+        """
+        if vault is None:
+            vault = LocalTokenVault()
+
+        # Map spaCy ORG entities as well by analyzing all supported entities
+        entities_to_detect = [
+            "US_SSN", "BANK_ACCOUNT", "FINANCIAL_ACCOUNT", "MEDICAL_MRN", "DOB_FIELD",
+            "TAX_ID", "IP_ADDRESS", "SYSTEM_NAME", "PROJECT_NAME",
+            "SALARY_AMOUNT", "REVENUE_AMOUNT", "CONTRACT_AMOUNT",
+            "VENDOR_NAME", "CLIENT_NAME", "LANDLORD_NAME", "PROPERTY_ADDR",
+            "EMPLOYEE_NAME", "PATIENT_NAME",
+            "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION",
+        ]
+
+        results = self.analyzer.analyze(
+            text=text,
+            entities=entities_to_detect,
+            language="en",
+            score_threshold=0.5,
+        )
+
+        # Also catch spaCy ORG entities (Presidio default ignores ORG unless included)
+        spacy_doc = self.analyzer.nlp_engine.nlp["en"](text)
+        for ent in spacy_doc.ents:
+            if ent.label_ == "ORG":
+                # Avoid masking standard framework acronyms or short legal terms
+                if ent.text.strip().upper() in {"SOC2", "SOC 2", "GDPR", "HIPAA", "SLA", "MSA", "HVAC", "BID", "IP", "AI", "LLM", "PDF"}:
+                    continue
+                results.append(
+                    RecognizerResult(
+                        entity_type="ORGANIZATION",
+                        start=ent.start_char,
+                        end=ent.end_char,
+                        score=0.78,
+                    )
+                )
+
+        # Also catch simple medical street addresses
+        for m in re.finditer(r"(?<=Address:\s)[^\n]+", text):
+            results.append(RecognizerResult(entity_type="LOCATION", start=m.start(), end=m.end(), score=0.95))
+
+        resolved = self._resolve_overlaps(results)
+
+        # Replace from right to left so character offsets stay valid
+        masked_text = text
+        entity_counts: Dict[str, int] = {}
+
+        for res in reversed(resolved):
+            raw_val = text[res.start:res.end]
+            etype = res.entity_type
+            entity_counts[etype] = entity_counts.get(etype, 0) + 1
+
+            if etype in HARD_REDACT_MAP:
+                replacement = HARD_REDACT_MAP[etype]
+            else:
+                prefix = PLACEHOLDER_PREFIX.get(etype, "ENTITY")
+                # Keep invoice item prices ($12, $6,000) unmasked unless large contract/salary/revenue
+                replacement = vault.get_or_create_token(prefix, raw_val)
+
+            masked_text = masked_text[:res.start] + replacement + masked_text[res.end:]
+
+        return masked_text, vault, entity_counts

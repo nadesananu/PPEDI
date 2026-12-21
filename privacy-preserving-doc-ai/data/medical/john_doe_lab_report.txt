@@ -1,0 +1,14 @@
+CLINICAL LABORATORY REPORT (HIPAA PROTECTED)
+Access Level: Clinician, Admin
+
+Patient: John Doe
+MRN: 8839201
+DOB: 1981-03-18 (Age: 45, Age Bracket: 40-50)
+Phone: 555-0192
+Address: 742 Evergreen Terrace, Springfield
+
+Clinical Summary:
+HbA1c: 7.4% (Previous 3 months ago: 7.9% — improving glycemic control)
+Fasting Blood Glucose: 136 mg/dL
+Prescribed: Metformin 500mg BID
+Physician Follow-Up: Continue current medication regimen and retest HbA1c in 90 days.

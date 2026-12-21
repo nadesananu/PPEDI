@@ -1,0 +1,8 @@
+COMPLIANCE AUDIT FILING — SOC 2 TYPE II & GDPR REVIEW
+Audit Period: Q4 2026 | Access Level: Compliance_Officer, Admin
+
+Audit Finding #4: Server IP 10.24.8.19 owned by Maria Chen failed SOC2 encryption check on customer_payments_prod.
+Severity: High
+Control Gap: Data-at-rest AES-256 encryption was disabled on backup snapshots for customer_payments_prod.
+Relevant Frameworks: SOC 2 CC6.1 (Logical & Physical Access Controls), GDPR Article 32 (Security of Processing).
+Remediation Deadline: 15 days from audit report date.

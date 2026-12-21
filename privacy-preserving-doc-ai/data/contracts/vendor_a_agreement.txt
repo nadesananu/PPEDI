@@ -1,0 +1,9 @@
+SUPPLIER AGREEMENT — VENDOR A
+Supplier: Delta Packaging Inc. (EIN 44-1122334)
+Contact: Samira Patel | Email: samira@deltapackaging.com
+Unit Price: $14.00 per unit (Normalized Price Index: 1.10x)
+Warranty: 6-month limited warranty
+SLA Delivery Time: 5 business days (SLA uptime: 97.5%)
+Payment Terms: Net 15
+Cancellation Penalty: 25% of annual contract value
+Termination Notice: 90 days

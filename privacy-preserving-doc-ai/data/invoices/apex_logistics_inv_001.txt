@@ -1,0 +1,13 @@
+TAX INVOICE #INV-2026-001
+Vendor: Apex Logistics
+Bank A/C: 4098221904
+GSTIN: 27AABCU9603R1ZM
+Billing Contact: finance@apexlogistics.com | Phone: 555-0148
+
+Line Items:
+Item: 500x Boxes @ $12 = $6,000
+Subtotal: $6,000
+Tax: $0 (Exempt Export Packaging)
+Total Due: $6,000
+Payment Terms: Net 30
+Due: 2026-12-30

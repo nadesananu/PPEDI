@@ -1,0 +1,9 @@
+SUPPLIER AGREEMENT — VENDOR B
+Supplier: Beacon Supply Co. (EIN 55-2233445)
+Contact: David Kim | Email: dkim@beaconsupply.com
+Unit Price: $13.20 per unit (Normalized Price Index: 1.04x)
+Warranty: 12-month standard warranty
+SLA Delivery Time: 3 business days (SLA uptime: 98.8%)
+Payment Terms: Net 30
+Cancellation Penalty: 15% of remaining balance
+Termination Notice: 60 days

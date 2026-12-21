@@ -1,0 +1,12 @@
+CONFIDENTIAL HR EMPLOYEE RECORD
+Department: Engineering | Access Level: HR_Manager Only
+
+Employee: Priya Nair
+SSN: 123-45-6789
+DOB: 1994-05-11
+Email: priya.nair@company.internal
+Phone: 555-0184
+Base Salary: $92,000
+Performance Rating: Exceeds Expectations
+Leave Balance: 14 days
+Manager Notes: Recommended for Senior Engineer promotion in Q1 2027.

@@ -1,0 +1,9 @@
+SUPPLIER AGREEMENT — VENDOR C
+Supplier: Summit Industrial Parts Ltd. (EIN 66-3344556)
+Contact: Elena Rossi | Email: elena@summitparts.com
+Unit Price: $12.70 per unit (Normalized Price Index: 1.00x)
+Warranty: 24-month comprehensive warranty
+SLA Delivery Time: 48 hours (SLA uptime: 99.9%)
+Payment Terms: Net 45
+Cancellation Penalty: 0% penalty (free cancellation with 30-day notice)
+Termination Notice: 30 days

@@ -1,0 +1,7 @@
+CONFIDENTIAL QUARTERLY FINANCIAL REPORT
+Access Level: Finance_Manager, Executive, Admin
+
+Q3 Revenue for Project Falcon (Client: Globex): $2.4M, Net Margin 18.2%, Account #9981203.
+Operating Expenses: $1.96M (Normalized Expense Ratio: 81.8%)
+Quarter-over-Quarter Growth: +11.4%
+Cash Flow Status: Positive; key margin driver was lower cloud infrastructure spend and higher enterprise retention.

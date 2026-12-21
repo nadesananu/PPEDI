@@ -1,0 +1,11 @@
+TAX INVOICE #INV-2026-001 (RESUBMITTED COPY)
+Vendor: Apex Logistics
+Bank A/C: 4098221904
+GSTIN: 27AABCU9603R1ZM
+Billing Contact: finance@apexlogistics.com | Phone: 555-0148
+
+Line Items:
+Item: 500x Boxes @ $12 = $6,000
+Total Due: $6,000
+Due: 2026-12-30
+Note: Duplicate invoice submitted 5 days after original INV-2026-001.

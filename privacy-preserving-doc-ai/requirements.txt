@@ -1,0 +1,18 @@
+# Core Python + RAG + Privacy Stack (Google Colab Compatible)
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-community>=0.3.0
+langchain-text-splitters>=0.3.0
+langchain-chroma>=0.1.4
+langchain-huggingface>=0.1.0
+langchain-ollama>=0.2.0
+chromadb>=0.5.5
+sentence-transformers>=3.0.1
+presidio-analyzer>=2.2.354
+presidio-anonymizer>=2.2.354
+spacy>=3.7.5
+pypdf>=4.3.1
+cryptography>=43.0.0
+streamlit>=1.38.0
+pandas>=2.2.2
+tabulate>=0.9.0

@@ -1,0 +1,30 @@
+MASTER SERVICES AGREEMENT (MSA)
+
+This Master Services Agreement ("Agreement") is entered into effective Jan 1, 2026, by and between:
+Client: Acme Corp (EIN 12-3456789), located in Austin, Texas ("Client"), and
+Consultant: Rahul Sharma ("Contractor").
+
+1. Compensation and Payment Terms
+Acme Corp (EIN 12-3456789) agrees to pay Rahul Sharma $145,000/year starting Jan 1, 2026.
+Invoices shall be paid on Net 90 payment terms from receipt of invoice.
+
+2. Term and Auto-Renewal
+This Agreement shall remain in effect for an initial term of 24 months and shall automatically renew for successive 2-year periods unless written notice is provided at least 60 days prior to expiration.
+
+3. Termination
+Either party may terminate this Agreement with a 60-day termination notice in writing. If Client cancels mid-project, Contractor shall be paid in full for all completed milestones up to the termination date.
+
+4. Subcontracting
+Contractor may subcontract design work to qualified third parties only with prior written consent from Client.
+
+5. Non-Compete and Restrictive Covenant
+Contractor agrees to a non-compete in Texas for 18 months following termination.
+
+6. Liability and Indemnification
+Contractor assumes unlimited liability for any indirect or consequential damages and provides one-sided indemnification in favor of Acme Corp.
+
+7. Intellectual Property
+All custom deliverables, background tools, and IP ownership transfer exclusively to Acme Corp upon creation.
+
+8. Service Level Agreement (SLA)
+Contractor guarantees SLA uptime of 99.9% with a penalty clause of 5% monthly fee credit for downtime.
