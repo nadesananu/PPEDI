@@ -6,6 +6,7 @@ LLM Engine supporting:
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import urllib.request
@@ -34,6 +35,35 @@ def is_ollama_available(base_url: Optional[str] = None) -> bool:
         return True
     except Exception:
         return False
+
+
+def list_groq_models(api_key: str) -> List[str]:
+    """Fetch currently active chat models from Groq API so model IDs never go stale."""
+    fallback = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    if not api_key:
+        return fallback
+    try:
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}", "User-Agent": "PPEDI-App"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        skip_terms = ("whisper", "tts", "guard", "embed", "orpheus", "playai", "safeguard", "compound")
+        models = [
+            m["id"]
+            for m in data.get("data", [])
+            if m.get("active", True) and not any(s in m["id"].lower() for s in skip_terms)
+        ]
+        models.sort(
+            key=lambda mid: (
+                0 if "llama" in mid.lower() else (1 if ("mistral" in mid.lower() or "qwen" in mid.lower()) else 2),
+                mid,
+            )
+        )
+        return models if models else fallback
+    except Exception:
+        return fallback
 
 
 @dataclass
