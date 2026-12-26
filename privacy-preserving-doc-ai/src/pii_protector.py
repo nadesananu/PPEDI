@@ -109,8 +109,11 @@ class PIIProtector:
 
     def __init__(self, spacy_model: str = "en_core_web_sm") -> None:
         import spacy
-        if not spacy.util.is_package(spacy_model):
-            spacy.cli.download(spacy_model)
+        try:
+            spacy.load(spacy_model)
+        except OSError:
+            from spacy.cli import download
+            download(spacy_model)
 
         provider = NlpEngineProvider(
             nlp_configuration={
