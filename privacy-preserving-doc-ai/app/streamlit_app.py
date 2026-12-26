@@ -20,7 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.audit_logger import TamperEvidentAuditLogger
-from src.llm_engine import LocalLLMEngine, is_ollama_available
+from src.llm_engine import LocalLLMEngine, is_ollama_available, list_groq_models
 from src.pii_protector import PIIProtector
 from src.pipeline import PrivacyPreservingDocPipeline
 from src.rbac_rag import ROLE_PERMISSIONS, RBACVectorStore
@@ -87,17 +87,18 @@ if backend_choice.startswith("Local Ollama"):
         st.sidebar.warning("Local Ollama not detected on port 11434. Switch to Hybrid Sanitized Cloud mode for Streamlit Cloud.")
 else:
     backend = "groq"
-    selected_model = st.sidebar.selectbox(
-        "Sanitized Cloud Model (Free Groq)",
-        options=["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
-        index=0,
-    )
     if not groq_api_key:
         groq_api_key = st.sidebar.text_input(
             "Groq API Key (Free at console.groq.com)",
             type="password",
             help="Only Presidio-masked text ([ORG_1], [REDACTED]) is ever sent to Groq.",
         )
+    groq_models = list_groq_models(groq_api_key)
+    selected_model = st.sidebar.selectbox(
+        "Sanitized Cloud Model (Free Groq)",
+        options=groq_models,
+        index=0,
+    )
 
 st.sidebar.divider()
 st.sidebar.subheader("📄 Upload Document (Local Ingestion)")
