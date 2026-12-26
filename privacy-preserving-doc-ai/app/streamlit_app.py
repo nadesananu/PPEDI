@@ -46,8 +46,7 @@ st.markdown(
     <style>
     .block-container { padding-top: 1.5rem; padding-bottom: 2rem; }
     div[data-testid="stMetric"] {
-        background-color: #f8fafc;
-        border: 1px solid #e2e8f0;
+        border: 1px solid rgba(128, 128, 128, 0.28);
         border-radius: 10px;
         padding: 12px 16px;
     }
@@ -218,10 +217,32 @@ st.sidebar.caption(
 
 
 # ==============================================================================
+# BOLD MAIN PAGE HEADER
+# ==============================================================================
+st.markdown(
+    """
+    <div style="
+        border-bottom: 3px solid #2563EB;
+        padding-bottom: 0.55rem;
+        margin-bottom: 1.1rem;
+    ">
+        <h1 style="
+            margin: 0;
+            font-size: 2.35rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+        ">🛡️ Privacy-Preserving Document Intelligence</h1>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ==============================================================================
 # PAGE 1: DASHBOARD (Executive Summary + AI Evaluation Dashboard)
 # ==============================================================================
 if nav_page == "📊 Dashboard":
-    st.title("📊 Dashboard & AI Evaluation Metrics")
+    st.subheader("📊 Dashboard & AI Evaluation Metrics")
     st.caption("Measurable governance, retrieval quality, PII protection, and RBAC evaluation results.")
 
     docs_rows = db.list_documents()
@@ -325,7 +346,7 @@ if nav_page == "📊 Dashboard":
 # PAGE 2: DOCUMENTS (Upload + SQLite Registry)
 # ==============================================================================
 elif nav_page == "📄 Documents":
-    st.title("📄 Document Vault & Local Ingestion")
+    st.subheader("📄 Document Vault & Local Ingestion")
     st.caption("Upload PDF or TXT documents, assign RBAC access categories, and inspect the SQLite registry.")
 
     col_up, col_info = st.columns([2, 1])
@@ -393,7 +414,7 @@ elif nav_page == "📄 Documents":
 # PAGE 3: ASK AI (Conversational Interface + View Privacy Protection Button)
 # ==============================================================================
 elif nav_page == "💬 Ask AI":
-    st.title("💬 Ask AI — Conversational Private Assistant")
+    st.subheader("💬 Ask AI — Conversational Private Assistant")
     st.caption(
         f"Active Role: **{active_role}** (`{active_uid}`) · "
         f"Mode: **{'100% Local Ollama' if st.session_state['backend'] == 'ollama' else 'Hybrid Sanitized Cloud (Groq)'}**"
@@ -527,7 +548,7 @@ elif nav_page == "💬 Ask AI":
 # PAGE 4: SECURITY & PRIVACY (Presidio Demo + AES-256 Vault + RBAC Matrix)
 # ==============================================================================
 elif nav_page == "🔐 Security & Privacy":
-    st.title("🔐 Security & Privacy Protection Center")
+    st.subheader("🔐 Security & Privacy Protection Center")
     st.caption("Demonstrate Microsoft Presidio PII masking, AES-256 encrypted vault protection, and Role-Based Access Control.")
 
     st.subheader("1. Interactive Presidio Privacy Protection Demonstrator")
@@ -597,7 +618,7 @@ elif nav_page == "🔐 Security & Privacy":
 # PAGE 5: AUDIT LOGS (Enterprise Governance & Tamper-Evident SHA-256 Chain)
 # ==============================================================================
 elif nav_page == "📜 Audit Logs":
-    st.title("📜 Enterprise Audit Logs & Hash-Chain Verification")
+    st.subheader("📜 Enterprise Audit Logs & Hash-Chain Verification")
     st.caption("Tamper-evident SHA-256 hash-chained log tracking every login, upload, PII protection, query, block, and integrity check (zero raw PII).")
 
     col_btn1, col_btn2 = st.columns([1, 3])
@@ -684,7 +705,7 @@ elif nav_page == "📜 Audit Logs":
 # PAGE 6: SETTINGS (Inference Engine, API Key, SQLite Inspector, Reset)
 # ==============================================================================
 elif nav_page == "⚙️ Settings":
-    st.title("⚙️ System Settings & SQLite Inspector")
+    st.subheader("⚙️ System Settings & SQLite Inspector")
 
     st.subheader("1. AI Inference Mode & Model Configuration")
     ollama_up = is_ollama_available()
