@@ -1,10 +1,13 @@
 """
 Streamlit Interactive Demo: Privacy-Preserving Enterprise Document Intelligence.
-Can be run locally (`streamlit run app/streamlit_app.py`) or inside Google Colab.
+Supports BOTH:
+- 100% Local Mode (Ollama: Mistral / Llama) on Colab or VPS
+- Hybrid Sanitized Cloud Mode (Groq Free Llama) on Streamlit Community Cloud ($0 Free)
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -17,7 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.audit_logger import TamperEvidentAuditLogger
-from src.llm_engine import LocalLLMEngine
+from src.llm_engine import LocalLLMEngine, is_ollama_available
 from src.pii_protector import PIIProtector
 from src.pipeline import PrivacyPreservingDocPipeline
 from src.rbac_rag import ROLE_PERMISSIONS, RBACVectorStore
@@ -30,12 +33,22 @@ st.set_page_config(
 )
 
 
+def _get_groq_key() -> str:
+    if os.getenv("GROQ_API_KEY"):
+        return os.getenv("GROQ_API_KEY", "")
+    try:
+        return str(st.secrets.get("GROQ_API_KEY", ""))
+    except Exception:
+        return ""
+
+
 @st.cache_resource
 def init_core_services():
     protector = PIIProtector()
-    store = RBACVectorStore(persist_directory=ROOT_DIR / "chroma_db", reset=True)
+    store = RBACVectorStore(persist_directory=None, reset=True)
     store.ingest_directory(ROOT_DIR / "data")
-    audit = TamperEvidentAuditLogger(log_path=ROOT_DIR / "audit_trail.jsonl")
+    audit_path = Path(tempfile.gettempdir()) / "ppedi_audit" / "audit_trail.jsonl"
+    audit = TamperEvidentAuditLogger(log_path=audit_path)
     return protector, store, audit
 
 
@@ -50,11 +63,41 @@ selected_role = st.sidebar.selectbox(
 )
 st.sidebar.caption(f"**Permitted Categories:** {', '.join(ROLE_PERMISSIONS[selected_role])}")
 
-selected_model = st.sidebar.selectbox(
-    "Local Hosted LLM (Ollama)",
-    options=["llama3.2:3b", "mistral:7b"],
-    index=0,
+# Auto-detect whether local Ollama is running vs. Streamlit Cloud Hybrid mode
+ollama_up = is_ollama_available()
+default_backend_idx = 0 if ollama_up else 1
+
+backend_choice = st.sidebar.radio(
+    "AI Inference Mode",
+    options=[
+        "Local Ollama (100% On-Premise)",
+        "Hybrid Sanitized Cloud (Groq Free Llama)",
+    ],
+    index=default_backend_idx,
 )
+
+groq_api_key = _get_groq_key()
+if backend_choice.startswith("Local Ollama"):
+    backend = "ollama"
+    _model_options = ["mistral:7b", "llama3.2:3b", "llama3.2:1b"]
+    _default_model = os.getenv("DEFAULT_LLM_MODEL", "mistral:7b")
+    _default_idx = _model_options.index(_default_model) if _default_model in _model_options else 0
+    selected_model = st.sidebar.selectbox("Local Hosted LLM", options=_model_options, index=_default_idx)
+    if not ollama_up:
+        st.sidebar.warning("Local Ollama not detected on port 11434. Switch to Hybrid Sanitized Cloud mode for Streamlit Cloud.")
+else:
+    backend = "groq"
+    selected_model = st.sidebar.selectbox(
+        "Sanitized Cloud Model (Free Groq)",
+        options=["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+        index=0,
+    )
+    if not groq_api_key:
+        groq_api_key = st.sidebar.text_input(
+            "Groq API Key (Free at console.groq.com)",
+            type="password",
+            help="Only Presidio-masked text ([ORG_1], [REDACTED]) is ever sent to Groq.",
+        )
 
 st.sidebar.divider()
 st.sidebar.subheader("📄 Upload Document (Local Ingestion)")
@@ -81,7 +124,12 @@ if uploaded_file is not None and st.sidebar.button("Ingest Document Locally"):
 
 # --- Main Header ---
 st.title("Privacy-Preserving Enterprise Document Intelligence")
-st.caption("Local RAG (LangChain + ChromaDB) • PII Masking (Microsoft Presidio) • Local LLM (Llama / Mistral)")
+mode_badge = (
+    "🔒 100% Local Ollama Mode"
+    if backend == "ollama"
+    else "🛡️ Hybrid Sanitized Mode (PII Masked Locally → Only Sanitized Placeholders Sent to Groq Llama)"
+)
+st.caption(f"RAG (LangChain + ChromaDB RBAC) • PII Masking (Microsoft Presidio) • {mode_badge}")
 
 tab_qa, tab_audit = st.tabs(["💬 Private Document Q&A", "📜 Tamper-Evident Audit Log"])
 
@@ -107,15 +155,21 @@ with tab_qa:
     if st.button("Run Privacy-Preserving Pipeline", type="primary"):
         if not query.strip():
             st.warning("Please enter a question.")
+        elif backend == "groq" and not groq_api_key:
+            st.error("Please add your free GROQ_API_KEY in Streamlit Secrets or paste it in the left sidebar.")
         else:
-            llm_engine = LocalLLMEngine(model_name=selected_model)
+            llm_engine = LocalLLMEngine(
+                model_name=selected_model,
+                backend=backend,
+                api_key=groq_api_key if backend == "groq" else None,
+            )
             pipeline = PrivacyPreservingDocPipeline(
                 vector_store=vector_store,
                 pii_protector=protector,
                 llm_engine=llm_engine,
                 audit_logger=audit_logger,
             )
-            with st.spinner(f"Running 6-step privacy pipeline with local {selected_model}..."):
+            with st.spinner(f"Running 6-step privacy pipeline with {selected_model}..."):
                 res = pipeline.ask(query=query, user_role=selected_role)
 
             if not res.allowed:
@@ -148,7 +202,13 @@ with tab_audit:
 
     if audit_logger.entries:
         df = pd.DataFrame(audit_logger.entries)
-        display_cols = [c for c in ["seq", "timestamp_utc", "user_role", "action", "decision", "doc_ids", "masked_entity_counts", "model_name", "entry_hash"] if c in df.columns]
+        display_cols = [
+            c for c in [
+                "seq", "timestamp_utc", "user_role", "action", "decision",
+                "doc_ids", "masked_entity_counts", "model_name", "entry_hash",
+            ]
+            if c in df.columns
+        ]
         st.dataframe(df[display_cols], use_container_width=True)
     else:
         st.info("No audit entries yet. Run a query in the Q&A tab to generate records.")
