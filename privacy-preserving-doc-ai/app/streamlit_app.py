@@ -2,7 +2,8 @@
 Streamlit Interactive Demo: Privacy-Preserving Enterprise Document Intelligence.
 Supports BOTH:
 - 100% Local Mode (Ollama: Mistral / Llama) on Colab or VPS
-- Hybrid Sanitized Cloud Mode (Groq Free Llama) on Streamlit Community Cloud ($0 Free)
+- Hybrid Sanitized Cloud Mode (Groq Free Llama/Qwen) on Streamlit Community Cloud ($0 Free)
+Backed by SQLite (`ppedi.db`) for structured users/RBAC roles, document registry, and audit logs.
 """
 
 from __future__ import annotations
@@ -20,10 +21,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.audit_logger import TamperEvidentAuditLogger
+from src.db import PPEDIDatabase
 from src.llm_engine import LocalLLMEngine, is_ollama_available, list_groq_models
 from src.pii_protector import PIIProtector
 from src.pipeline import PrivacyPreservingDocPipeline
-from src.rbac_rag import ROLE_PERMISSIONS, RBACVectorStore
+from src.rbac_rag import ROLE_PERMISSIONS, RBACVectorStore, _roles_allowed_for_category
 
 
 st.set_page_config(
@@ -46,13 +48,32 @@ def _get_groq_key() -> str:
 def init_core_services():
     protector = PIIProtector()
     store = RBACVectorStore(persist_directory=None, reset=True)
-    store.ingest_directory(ROOT_DIR / "data")
+    db_path = Path(tempfile.gettempdir()) / "ppedi_db" / "ppedi.db"
+    db = PPEDIDatabase(db_path=db_path)
+
+    # Ingest all starter documents and register them in SQLite
+    data_root = ROOT_DIR / "data"
+    if data_root.exists():
+        for cat_dir in sorted(p for p in data_root.iterdir() if p.is_dir()):
+            cat = cat_dir.name
+            allowed_roles = _roles_allowed_for_category(cat)
+            for fpath in sorted(cat_dir.iterdir()):
+                if fpath.suffix.lower() in {".txt", ".pdf", ".md"}:
+                    chunks = store.ingest_file(fpath, category=cat)
+                    db.register_document(
+                        filename=fpath.name,
+                        category=cat,
+                        allowed_roles=allowed_roles,
+                        chunk_count=chunks,
+                        uploaded_by="system_seed",
+                    )
+
     audit_path = Path(tempfile.gettempdir()) / "ppedi_audit" / "audit_trail.jsonl"
     audit = TamperEvidentAuditLogger(log_path=audit_path)
-    return protector, store, audit
+    return protector, store, audit, db
 
 
-protector, vector_store, audit_logger = init_core_services()
+protector, vector_store, audit_logger, db = init_core_services()
 
 # --- Sidebar Controls ---
 st.sidebar.title("🛡️ Privacy & RBAC Controls")
@@ -71,7 +92,7 @@ backend_choice = st.sidebar.radio(
     "AI Inference Mode",
     options=[
         "Local Ollama (100% On-Premise)",
-        "Hybrid Sanitized Cloud (Groq Free Llama)",
+        "Hybrid Sanitized Cloud (Groq Free)",
     ],
     index=default_backend_idx,
 )
@@ -101,7 +122,7 @@ else:
     )
 
 st.sidebar.divider()
-st.sidebar.subheader("📄 Upload Document (Local Ingestion)")
+st.sidebar.subheader("📄 Upload Document (Indexed + Saved in SQLite)")
 upload_category = st.sidebar.selectbox(
     "Document Category (Sets RBAC Policy)",
     options=["contracts", "invoices", "hr_records", "compliance", "medical", "financial"],
@@ -113,7 +134,14 @@ if uploaded_file is not None and st.sidebar.button("Ingest Document Locally"):
         tmp.write(uploaded_file.getvalue())
         tmp_path = Path(tmp.name)
     chunks_added = vector_store.ingest_file(tmp_path, category=upload_category)
-    audit_logger.log_event(
+    db.register_document(
+        filename=uploaded_file.name,
+        category=upload_category,
+        allowed_roles=_roles_allowed_for_category(upload_category),
+        chunk_count=chunks_added,
+        uploaded_by=selected_role,
+    )
+    entry = audit_logger.log_event(
         user_role=selected_role,
         action="INGEST",
         decision="ALLOWED",
@@ -121,18 +149,23 @@ if uploaded_file is not None and st.sidebar.button("Ingest Document Locally"):
         masked_entity_counts={},
         notes=f"category={upload_category}; chunks={chunks_added}",
     )
-    st.sidebar.success(f"Indexed {uploaded_file.name} ({chunks_added} chunks) under '{upload_category}'.")
+    db.record_audit_entry(entry)
+    st.sidebar.success(f"Indexed {uploaded_file.name} ({chunks_added} chunks) & saved to SQLite under '{upload_category}'.")
 
 # --- Main Header ---
 st.title("Privacy-Preserving Enterprise Document Intelligence")
 mode_badge = (
     "🔒 100% Local Ollama Mode"
     if backend == "ollama"
-    else "🛡️ Hybrid Sanitized Mode (PII Masked Locally → Only Sanitized Placeholders Sent to Groq Llama)"
+    else "🛡️ Hybrid Sanitized Mode (PII Masked Locally → Only Sanitized Placeholders Sent to Groq)"
 )
-st.caption(f"RAG (LangChain + ChromaDB RBAC) • PII Masking (Microsoft Presidio) • {mode_badge}")
+st.caption(f"RAG (LangChain + ChromaDB RBAC) • SQLite Registry • PII Masking (Microsoft Presidio) • {mode_badge}")
 
-tab_qa, tab_audit = st.tabs(["💬 Private Document Q&A", "📜 Tamper-Evident Audit Log"])
+tab_qa, tab_audit, tab_db = st.tabs([
+    "💬 Private Document Q&A",
+    "📜 Tamper-Evident Audit Log",
+    "🗄️ SQLite Database (ppedi.db)",
+])
 
 with tab_qa:
     st.markdown("#### Quick Test Scenarios")
@@ -172,6 +205,8 @@ with tab_qa:
             )
             with st.spinner(f"Running 6-step privacy pipeline with {selected_model}..."):
                 res = pipeline.ask(query=query, user_role=selected_role)
+                if res.audit_entry:
+                    db.record_audit_entry(res.audit_entry)
 
             if not res.allowed:
                 st.error(res.final_answer)
@@ -213,3 +248,38 @@ with tab_audit:
         st.dataframe(df[display_cols], use_container_width=True)
     else:
         st.info("No audit entries yet. Run a query in the Q&A tab to generate records.")
+
+with tab_db:
+    st.subheader("🗄️ Live SQLite Database (`ppedi.db`)")
+    users_rows = db.list_users()
+    docs_rows = db.list_documents()
+    audit_rows = db.list_audit_logs()
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("RBAC Users", len(users_rows))
+    m2.metric("Registered Documents", len(docs_rows))
+    m3.metric("SQLite Audit Events", len(audit_rows))
+
+    table_choice = st.radio(
+        "Inspect SQLite Table",
+        options=["documents (Document & RBAC Registry)", "users (Enterprise RBAC Directory)", "audit_logs (SHA-256 Audit Table)"],
+        horizontal=True,
+    )
+
+    if table_choice.startswith("documents"):
+        st.dataframe(pd.DataFrame(docs_rows), use_container_width=True)
+    elif table_choice.startswith("users"):
+        st.dataframe(pd.DataFrame(users_rows), use_container_width=True)
+    else:
+        if audit_rows:
+            st.dataframe(pd.DataFrame(audit_rows), use_container_width=True)
+        else:
+            st.info("No SQLite audit rows yet. Run a query in the Q&A tab to populate `audit_logs`.")
+
+    if db.db_path.exists():
+        st.download_button(
+            label="⬇️ Download Live SQLite Database (ppedi.db)",
+            data=db.db_path.read_bytes(),
+            file_name="ppedi.db",
+            mime="application/x-sqlite3",
+        )
