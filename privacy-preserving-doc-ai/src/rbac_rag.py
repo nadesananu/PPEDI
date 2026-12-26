@@ -5,16 +5,31 @@ Enforces metadata PRE-FILTERING before similarity search (0% unauthorized retrie
 
 from __future__ import annotations
 
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import chromadb
-from chromadb.api.client import SharedSystemClient
+from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
+
+
+class LocalONNXMiniLMEmbeddings(Embeddings):
+    """100% local all-MiniLM-L6-v2 embeddings via ONNX Runtime (fast & low-RAM for Cloud/Colab)."""
+
+    def __init__(self) -> None:
+        self._ef = DefaultEmbeddingFunction()
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        return [list(map(float, vec)) for vec in self._ef(texts)]
+
+    def embed_query(self, text: str) -> List[float]:
+        return list(map(float, self._ef([text])[0]))
 
 
 # Role-to-Document-Category Access Matrix (Step 2 RBAC Policy)
@@ -47,29 +62,28 @@ class RBACVectorStore:
         persist_directory: Optional[str | Path] = "./chroma_db",
         embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         reset: bool = False,
-        in_memory: bool = True,
+        in_memory: bool = False,
     ) -> None:
-        self.persist_directory = Path(persist_directory) if persist_directory else None
         self.collection_name = "enterprise_docs_rbac"
 
-        # Clear Chroma's in-process client cache so re-running Colab cells never hits stale handles
-        SharedSystemClient.clear_system_cache()
-
-        if in_memory or self.persist_directory is None:
-            # In-memory ChromaDB client: immune to SQLite readonly (code 1032) errors in Colab/Jupyter
+        if in_memory:
             client = chromadb.EphemeralClient()
+            self.persist_directory = None
         else:
-            self.persist_directory.mkdir(parents=True, exist_ok=True)
+            # When reset=True, allocate a brand-new writable temp directory instead of deleting
+            # an open SQLite folder (prevents ChromaDB Rust code 1032 readonly errors in Colab).
+            if reset or persist_directory is None:
+                base_tmp = Path(tempfile.gettempdir()) / f"ppedi_chroma_{uuid.uuid4().hex[:10]}"
+                base_tmp.mkdir(parents=True, exist_ok=True)
+                self.persist_directory = base_tmp
+            else:
+                self.persist_directory = Path(persist_directory).resolve()
+                self.persist_directory.mkdir(parents=True, exist_ok=True)
+
             client = chromadb.PersistentClient(path=str(self.persist_directory))
 
-        if reset:
-            try:
-                client.delete_collection(self.collection_name)
-            except Exception:
-                pass
-
-        # 100% local embeddings — zero text sent to external embedding APIs
-        self.embeddings = HuggingFaceEmbeddings(model_name=embedding_model)
+        # 100% local embeddings (ONNX all-MiniLM-L6-v2) — zero text sent to external embedding APIs
+        self.embeddings = LocalONNXMiniLMEmbeddings()
         self.splitter = RecursiveCharacterTextSplitter(
             chunk_size=750,
             chunk_overlap=100,

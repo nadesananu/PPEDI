@@ -5,6 +5,7 @@ Uses Microsoft Presidio + spaCy NER + custom enterprise regex recognizers.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -12,6 +13,9 @@ from typing import Dict, List, Optional, Set, Tuple
 from cryptography.fernet import Fernet
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer, RecognizerResult
 from presidio_analyzer.nlp_engine import NlpEngineProvider
+
+# Silence verbose Presidio unmapped spaCy label warnings (CARDINAL, PERCENT, MONEY, etc.)
+logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
 
 
 # Entities that should ALWAYS be hard-redacted (never restored to general prompts)
@@ -104,6 +108,10 @@ class PIIProtector:
     """
 
     def __init__(self, spacy_model: str = "en_core_web_sm") -> None:
+        import spacy
+        if not spacy.util.is_package(spacy_model):
+            spacy.cli.download(spacy_model)
+
         provider = NlpEngineProvider(
             nlp_configuration={
                 "nlp_engine_name": "spacy",
@@ -232,8 +240,11 @@ class PIIProtector:
         spacy_doc = self.analyzer.nlp_engine.nlp["en"](text)
         for ent in spacy_doc.ents:
             if ent.label_ == "ORG":
-                # Avoid masking standard framework acronyms or short legal terms
-                if ent.text.strip().upper() in {"SOC2", "SOC 2", "GDPR", "HIPAA", "SLA", "MSA", "HVAC", "BID", "IP", "AI", "LLM", "PDF"}:
+                # Avoid masking standard framework acronyms or short legal/generic terms
+                if ent.text.strip().upper() in {
+                    "SOC2", "SOC 2", "GDPR", "HIPAA", "SLA", "MSA", "HVAC", "BID", "IP", "AI", "LLM", "PDF",
+                    "EIN", "GSTIN", "JSON", "MARKDOWN", "CLIENT", "CONTRACTOR", "TENANT", "LANDLORD",
+                }:
                     continue
                 results.append(
                     RecognizerResult(
