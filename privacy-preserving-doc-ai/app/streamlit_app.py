@@ -129,10 +129,10 @@ upload_category = st.sidebar.selectbox(
 )
 uploaded_file = st.sidebar.file_uploader("Upload PDF or TXT", type=["pdf", "txt"])
 if uploaded_file is not None and st.sidebar.button("Ingest Document Locally"):
-    suffix = Path(uploaded_file.name).suffix
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(uploaded_file.getvalue())
-        tmp_path = Path(tmp.name)
+    safe_name = Path(uploaded_file.name).name
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ppedi_upload_"))
+    tmp_path = tmp_dir / safe_name
+    tmp_path.write_bytes(uploaded_file.getvalue())
     chunks_added = vector_store.ingest_file(tmp_path, category=upload_category)
     db.register_document(
         filename=uploaded_file.name,
