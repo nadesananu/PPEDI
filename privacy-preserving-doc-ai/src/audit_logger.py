@@ -1,6 +1,6 @@
 """
 Tamper-Evident SHA-256 Hash-Chained Audit Logger.
-Logs access events, masked entity counts, and verifiable citations WITHOUT storing raw PII.
+Logs access events, user IDs, masked entity counts, and verifiable citations WITHOUT storing raw PII.
 """
 
 from __future__ import annotations
@@ -10,6 +10,29 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+ROLE_TO_USER_ID: Dict[str, str] = {
+    "Admin": "admin_01",
+    "HR_Manager": "hr_lead",
+    "Sales_Ops": "sales_01",
+    "Finance_Manager": "fin_01",
+    "Compliance_Officer": "comp_01",
+    "Clinician": "doc_01",
+    "Regular_Staff": "staff_01",
+}
+
+DECISION_TO_STATUS: Dict[str, str] = {
+    "ALLOWED": "Logged",
+    "SUCCESSFUL": "Successful",
+    "PROTECTED": "Protected",
+    "LOGGED": "Logged",
+    "PASSED": "Passed",
+    "BLOCKED_RBAC": "Blocked",
+    "BLOCKED_PROMPT_INJECTION": "Blocked",
+    "BLOCKED_NO_AUTHORIZED_DOCS": "Blocked",
+    "BLOCKED": "Blocked",
+}
 
 
 class TamperEvidentAuditLogger:
@@ -41,13 +64,20 @@ class TamperEvidentAuditLogger:
         model_name: str = "none",
         citations: Optional[List[str]] = None,
         notes: str = "",
+        user_id: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Dict[str, Any]:
         prev_hash = self.entries[-1]["entry_hash"] if self.entries else "GENESIS"
+        resolved_uid = user_id or ROLE_TO_USER_ID.get(user_role, "user_unknown")
+        resolved_status = status or DECISION_TO_STATUS.get(decision.upper(), decision)
+
         payload = {
             "seq": len(self.entries) + 1,
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "user_id": resolved_uid,
             "user_role": user_role,
             "action": action,
+            "status": resolved_status,
             "decision": decision,
             "doc_ids": doc_ids,
             "masked_entity_counts": masked_entity_counts,
@@ -75,6 +105,19 @@ class TamperEvidentAuditLogger:
                 return False
             expected_prev = entry["entry_hash"]
         return True
+
+    def verify_each_entry(self) -> Dict[int, str]:
+        """Return per-entry verification status ('Passed' / 'Failed') for table display."""
+        results: Dict[int, str] = {}
+        expected_prev = "GENESIS"
+        for entry in self.entries:
+            payload = {k: v for k, v in entry.items() if k != "entry_hash"}
+            valid = (entry.get("prev_hash") == expected_prev) and (
+                self._compute_hash(payload) == entry.get("entry_hash")
+            )
+            results[int(entry["seq"])] = "Passed" if valid else "Failed"
+            expected_prev = str(entry.get("entry_hash", ""))
+        return results
 
     def contains_raw_pii(self, forbidden_strings: List[str]) -> List[str]:
         """Privacy check: confirm none of the raw secret strings appear anywhere in the audit log."""

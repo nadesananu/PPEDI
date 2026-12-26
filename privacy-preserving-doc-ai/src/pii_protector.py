@@ -74,14 +74,18 @@ class LocalTokenVault:
         self._fernet = Fernet(self._key)
 
     def get_or_create_token(self, prefix: str, raw_value: str) -> str:
-        norm_key = (prefix, raw_value.strip().lower())
+        # Normalize possessive "'s" / whitespace so "Priya Nair" and "Priya Nair's" map to the same token
+        clean_val = re.sub(r"(?:'s|’s)$", "", raw_value.strip())
+        # Unify person-like prefixes (PERSON / EMP / PATIENT) so query & doc share the same token
+        canon_group = "PERSON_GROUP" if prefix in {"PERSON", "EMP", "PATIENT"} else prefix
+        norm_key = (canon_group, clean_val.lower())
         if norm_key in self._value_to_token:
             return self._value_to_token[norm_key]
         count = self._counters.get(prefix, 0) + 1
         self._counters[prefix] = count
         token = f"[{prefix}_{count}]"
         self._value_to_token[norm_key] = token
-        self._token_to_cipher[token] = self._fernet.encrypt(raw_value.encode("utf-8"))
+        self._token_to_cipher[token] = self._fernet.encrypt(clean_val.encode("utf-8"))
         return token
 
     def rehydrate(self, text: str, role: str) -> Tuple[str, List[str]]:
@@ -100,6 +104,18 @@ class LocalTokenVault:
     def summary_counts(self) -> Dict[str, int]:
         """Return safe entity counts (never raw PII) for audit logging."""
         return dict(self._counters)
+
+    def encrypted_preview(self) -> List[Dict[str, str]]:
+        """Return safe encrypted vault representation without exposing raw plaintext secrets."""
+        rows: List[Dict[str, str]] = []
+        for token, cipher in self._token_to_cipher.items():
+            prefix = token.strip("[]").rsplit("_", 1)[0]
+            rows.append({
+                "Placeholder Token": token,
+                "Entity Category": prefix,
+                "Encrypted Vault Storage (AES-256)": f"{cipher[:22].decode('ascii')}...",
+            })
+        return rows
 
 
 class PIIProtector:
@@ -180,10 +196,10 @@ class PIIProtector:
                 Pattern("property_label", r"(?<=Property:\s)[^\n]+", 0.96),
             ]),
             ("EMPLOYEE_NAME", [
-                Pattern("emp_label", r"(?<=Employee:\s)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", 0.97),
+                Pattern("emp_label", r"(?<=Employee:[ \t])[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+", 0.97),
             ]),
             ("PATIENT_NAME", [
-                Pattern("patient_label", r"(?<=Patient:\s)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", 0.97),
+                Pattern("patient_label", r"(?<=Patient:[ \t])[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+", 0.97),
             ]),
             ("PHONE_NUMBER", [
                 Pattern("phone_simple", r"\b\d{3}-\d{4}\b", 0.90),

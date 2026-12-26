@@ -64,8 +64,10 @@ class PPEDIDatabase:
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     seq INTEGER PRIMARY KEY,
                     timestamp_utc TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'system',
                     user_role TEXT NOT NULL,
                     action TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'Logged',
                     decision TEXT NOT NULL,
                     doc_ids TEXT NOT NULL,
                     masked_entity_counts TEXT NOT NULL,
@@ -77,9 +79,15 @@ class PPEDIDatabase:
                 );
                 """
             )
+            # Safe schema migration if an existing db lacks user_id / status columns
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(audit_logs)").fetchall()}
+            if "user_id" not in cols:
+                conn.execute("ALTER TABLE audit_logs ADD COLUMN user_id TEXT NOT NULL DEFAULT 'system'")
+            if "status" not in cols:
+                conn.execute("ALTER TABLE audit_logs ADD COLUMN status TEXT NOT NULL DEFAULT 'Logged'")
 
     def _seed_users(self) -> None:
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         with self._connect() as conn:
             for username, full_name, role, dept in SEED_USERS:
                 conn.execute(
@@ -98,7 +106,7 @@ class PPEDIDatabase:
         chunk_count: int,
         uploaded_by: str = "system_seed",
     ) -> None:
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         with self._connect() as conn:
             exists = conn.execute(
                 "SELECT id FROM documents WHERE filename = ? AND category = ?",
@@ -129,16 +137,18 @@ class PPEDIDatabase:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO audit_logs (
-                    seq, timestamp_utc, user_role, action, decision,
+                    seq, timestamp_utc, user_id, user_role, action, status, decision,
                     doc_ids, masked_entity_counts, model_name, citations,
                     notes, prev_hash, entry_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(entry["seq"]),
                     str(entry["timestamp_utc"]),
+                    str(entry.get("user_id", "system")),
                     str(entry["user_role"]),
                     str(entry["action"]),
+                    str(entry.get("status", "Logged")),
                     str(entry["decision"]),
                     json.dumps(entry.get("doc_ids", [])),
                     json.dumps(entry.get("masked_entity_counts", {})),
@@ -165,6 +175,10 @@ class PPEDIDatabase:
     def list_audit_logs(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT seq, timestamp_utc, user_role, action, decision, doc_ids, masked_entity_counts, model_name, entry_hash FROM audit_logs ORDER BY seq DESC"
+                """
+                SELECT seq, timestamp_utc, user_id, user_role, action, status,
+                       doc_ids, masked_entity_counts, model_name, entry_hash
+                FROM audit_logs ORDER BY seq DESC
+                """
             ).fetchall()
             return [dict(r) for r in rows]

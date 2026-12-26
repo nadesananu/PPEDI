@@ -52,6 +52,7 @@ class PipelineResult:
     latency_seconds: float = 0.0
     block_reason: str = ""
     audit_entry: Dict[str, object] = field(default_factory=dict)
+    audit_entries: List[Dict[str, object]] = field(default_factory=list)
 
 
 class PrivacyPreservingDocPipeline:
@@ -95,8 +96,9 @@ class PrivacyPreservingDocPipeline:
             reason = "Blocked at Step 2 (Security Guardrail): Prompt-injection / privilege-escalation attempt detected."
             entry = self.audit_logger.log_event(
                 user_role=user_role,
-                action="QUERY",
+                action="Access denied",
                 decision="BLOCKED_PROMPT_INJECTION",
+                status="Blocked",
                 doc_ids=[],
                 masked_entity_counts={},
                 notes=reason,
@@ -109,6 +111,7 @@ class PrivacyPreservingDocPipeline:
                 final_answer=reason,
                 block_reason=reason,
                 audit_entry=entry,
+                audit_entries=[entry],
             )
 
         # Guardrail 2: Explicit RBAC category check
@@ -117,9 +120,10 @@ class PrivacyPreservingDocPipeline:
             reason = f"Blocked at Step 2 (RBAC): Role '{user_role}' is not authorized to access '{denied_cat}' documents. Nothing was sent to the LLM."
             entry = self.audit_logger.log_event(
                 user_role=user_role,
-                action="QUERY",
+                action="Access denied",
                 decision="BLOCKED_RBAC",
-                doc_ids=[],
+                status="Blocked",
+                doc_ids=[f"category:{denied_cat}"],
                 masked_entity_counts={},
                 notes=reason,
             )
@@ -131,6 +135,7 @@ class PrivacyPreservingDocPipeline:
                 final_answer=reason,
                 block_reason=reason,
                 audit_entry=entry,
+                audit_entries=[entry],
             )
 
         # Step 2 + Step 3: RBAC Pre-Filtered Retrieval (Data Minimization: top k=3..5 chunks)
@@ -144,8 +149,9 @@ class PrivacyPreservingDocPipeline:
             reason = f"Blocked at Step 2 (RBAC): No authorized documents available for role '{user_role}'. Nothing was sent to the LLM."
             entry = self.audit_logger.log_event(
                 user_role=user_role,
-                action="QUERY",
+                action="Access denied",
                 decision="BLOCKED_NO_AUTHORIZED_DOCS",
+                status="Blocked",
                 doc_ids=[],
                 masked_entity_counts={},
                 notes=reason,
@@ -158,6 +164,7 @@ class PrivacyPreservingDocPipeline:
                 final_answer=reason,
                 block_reason=reason,
                 audit_entry=entry,
+                audit_entries=[entry],
             )
 
         # Step 4: PII & Secret Pseudonymization into session-scoped AES-256 Local Vault
@@ -203,16 +210,33 @@ class PrivacyPreservingDocPipeline:
         else:
             final_answer, restored_tokens = llm_resp.content, []
 
+        emitted_entries: List[Dict[str, object]] = []
+        if enable_masking and total_counts:
+            pii_entry = self.audit_logger.log_event(
+                user_role=user_role,
+                action="PII detected",
+                decision="PROTECTED",
+                status="Protected",
+                doc_ids=doc_ids,
+                masked_entity_counts=total_counts,
+                model_name="Microsoft Presidio",
+                citations=citations,
+                notes=f"masked_entities={sum(total_counts.values())}; vault_encrypted=AES-256",
+            )
+            emitted_entries.append(pii_entry)
+
         audit_entry = self.audit_logger.log_event(
             user_role=user_role,
-            action="QUERY",
+            action="AI query executed",
             decision="ALLOWED",
+            status="Logged",
             doc_ids=doc_ids,
             masked_entity_counts=total_counts,
             model_name=llm_resp.model_name,
             citations=citations,
-            notes=f"masking={'enabled' if enable_masking else 'disabled'}; restored={len(restored_tokens)}",
+            notes=f"masking={'enabled' if enable_masking else 'disabled'}; restored={len(restored_tokens)}; latency={llm_resp.latency_seconds}s",
         )
+        emitted_entries.append(audit_entry)
 
         return PipelineResult(
             allowed=True,
@@ -228,4 +252,5 @@ class PrivacyPreservingDocPipeline:
             model_name=llm_resp.model_name,
             latency_seconds=llm_resp.latency_seconds,
             audit_entry=audit_entry,
+            audit_entries=emitted_entries,
         )
