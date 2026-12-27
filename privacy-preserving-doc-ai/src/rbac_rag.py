@@ -133,8 +133,8 @@ class RBACVectorStore:
         self.collection_name = collection_name
         self.embeddings = embeddings if embeddings is not None else LocalONNXMiniLMEmbeddings()
         self.splitter = RecursiveCharacterTextSplitter(
-            chunk_size=750,
-            chunk_overlap=100,
+            chunk_size=1400,
+            chunk_overlap=250,
             separators=["\n\n", "\n", ". ", " "],
         )
         self._mem_docs: List[Tuple[Document, List[float]]] = []
@@ -276,9 +276,10 @@ class RBACVectorStore:
             "contact": ["attn", "telephone", "email", "street"],
             "fee": ["compensation", "payment", "rate", "price"],
         }
-        q_low = query.lower()
+        q_low = query.lower().strip()
         q_terms = [t for t in re.findall(r"[a-z0-9]+", q_low) if len(t) >= 3 and t not in stop]
         q_bigrams = [f"{q_terms[i]} {q_terms[i+1]}" for i in range(len(q_terms) - 1)]
+        q_trigrams = [f"{q_terms[i]} {q_terms[i+1]} {q_terms[i+2]}" for i in range(len(q_terms) - 2)]
         syn_terms = [s for t in q_terms for s in synonyms.get(t, [])]
         q_vec = self.embeddings.embed_query(query)
 
@@ -301,7 +302,9 @@ class RBACVectorStore:
             syn_hits = sum(1 for s in syn_terms if s in text_low)
             syn_bonus = min(syn_hits * 0.25, 0.85)
             phrase_hits = sum(1 for bg in q_bigrams if bg in text_low)
-            phrase_bonus = min(phrase_hits * 0.65, 1.5)
+            trigram_hits = sum(1 for tg in q_trigrams if tg in text_low)
+            exact_full_bonus = 2.0 if (len(q_low) >= 6 and q_low in text_low) else 0.0
+            phrase_bonus = min(phrase_hits * 0.65 + trigram_hits * 1.2, 2.2) + exact_full_bonus
 
             # Strong boost when query asks for an address/contact and chunk contains an actual street/ZIP/Attn block
             addr_bonus = 0.0
