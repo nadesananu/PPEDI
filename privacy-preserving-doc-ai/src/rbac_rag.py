@@ -127,9 +127,11 @@ class RBACVectorStore:
         embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         reset: bool = False,
         in_memory: bool = False,
+        collection_name: str = "enterprise_docs_rbac",
+        embeddings: Optional[Embeddings] = None,
     ) -> None:
-        self.collection_name = "enterprise_docs_rbac"
-        self.embeddings = LocalONNXMiniLMEmbeddings()
+        self.collection_name = collection_name
+        self.embeddings = embeddings if embeddings is not None else LocalONNXMiniLMEmbeddings()
         self.splitter = RecursiveCharacterTextSplitter(
             chunk_size=750,
             chunk_overlap=100,
