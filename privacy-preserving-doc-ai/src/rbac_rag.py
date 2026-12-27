@@ -198,17 +198,16 @@ class RBACVectorStore:
             docs.append(Document(page_content=chunk, metadata=metadata))
 
         if docs:
-            if self.vectorstore is not None:
-                try:
-                    self.vectorstore.add_documents(docs)
-                    return len(docs)
-                except Exception:
-                    # Gracefully fall back to in-process RBAC vector index if Chroma fails at runtime
-                    self.vectorstore = None
-
+            # Always keep an in-process copy for fast RBAC-filtered hybrid keyword+phrase scoring
             vecs = self.embeddings.embed_documents([d.page_content for d in docs])
             for doc, vec in zip(docs, vecs):
                 self._mem_docs.append((doc, vec))
+
+            if self.vectorstore is not None:
+                try:
+                    self.vectorstore.add_documents(docs)
+                except Exception:
+                    self.vectorstore = None
         return len(docs)
 
     def ingest_directory(self, data_dir: str | Path) -> Dict[str, int]:
@@ -242,18 +241,8 @@ class RBACVectorStore:
         if category_filter and category_filter not in ROLE_PERMISSIONS[user_role]:
             return []
 
-        if self.vectorstore is not None:
-            role_filter = {role_key: True}
-            if category_filter:
-                where_filter: Dict[str, object] = {"$and": [role_filter, {"category": category_filter}]}
-            else:
-                where_filter = role_filter
-            try:
-                return self.vectorstore.similarity_search(query=query, k=k, filter=where_filter)
-            except Exception:
-                pass
-
-        # In-process strict RBAC pre-filtering BEFORE cosine similarity scoring
+        # Hybrid RBAC-Pre-Filtered Retrieval (Vector Similarity + Exact Keyword/Phrase Boost)
+        # Step 1: Strictly filter by user_role BEFORE any scoring (0% unauthorized retrieval)
         allowed_pool = [
             (doc, vec)
             for doc, vec in self._mem_docs
@@ -263,6 +252,54 @@ class RBACVectorStore:
         if not allowed_pool:
             return []
 
+        # Step 2: Vector candidates from ChromaDB (with strict RBAC where pre-filter)
+        chroma_rank: Dict[str, float] = {}
+        if self.vectorstore is not None:
+            role_filter = {role_key: True}
+            if category_filter:
+                where_filter: Dict[str, object] = {"$and": [role_filter, {"category": category_filter}]}
+            else:
+                where_filter = role_filter
+            try:
+                c_docs = self.vectorstore.similarity_search(query=query, k=max(k * 2, 8), filter=where_filter)
+                for rank_idx, cd in enumerate(c_docs):
+                    cid = str(cd.metadata.get("chunk_id", ""))
+                    chroma_rank[cid] = 1.0 / (rank_idx + 1.0)
+            except Exception:
+                pass
+
+        # Step 3: Exact keyword, synonym & bigram phrase boost (finds exact legal blocks like "Owner Trustee" on page 76!)
+        stop = {"what", "who", "is", "the", "in", "of", "for", "to", "a", "an", "and", "or", "on", "are", "from", "this", "that", "about", "document", "contract", "page"}
+        synonyms = {
+            "address": ["street", "avenue", "square", "attn", "telephone", "suite", "floor", "notice"],
+            "phone": ["telephone", "tel", "fax"],
+            "contact": ["attn", "telephone", "email", "street"],
+            "fee": ["compensation", "payment", "rate", "price"],
+        }
+        q_low = query.lower()
+        q_terms = [t for t in re.findall(r"[a-z0-9]+", q_low) if len(t) >= 3 and t not in stop]
+        q_bigrams = [f"{q_terms[i]} {q_terms[i+1]}" for i in range(len(q_terms) - 1)]
+        syn_terms = [s for t in q_terms for s in synonyms.get(t, [])]
         q_vec = self.embeddings.embed_query(query)
-        scored = sorted(allowed_pool, key=lambda item: _cosine(q_vec, item[1]), reverse=True)
-        return [doc for doc, _ in scored[:k]]
+
+        scored: List[Tuple[float, Document]] = []
+        for doc, vec in allowed_pool:
+            cid = str(doc.metadata.get("chunk_id", ""))
+            text_low = doc.page_content.lower()
+            doc_id_low = str(doc.metadata.get("doc_id", "")).lower()
+
+            vec_score = _cosine(q_vec, vec)
+            chroma_bonus = chroma_rank.get(cid, 0.0) * 0.45
+
+            term_hits = sum(1 for t in q_terms if (t in text_low or t in doc_id_low))
+            term_score = (term_hits / len(q_terms)) if q_terms else 0.0
+            syn_hits = sum(1 for s in syn_terms if s in text_low)
+            syn_bonus = min(syn_hits * 0.25, 0.85)
+            phrase_hits = sum(1 for bg in q_bigrams if bg in text_low)
+            phrase_bonus = min(phrase_hits * 0.65, 1.5)
+
+            total_score = vec_score + chroma_bonus + (term_score * 0.9) + syn_bonus + phrase_bonus
+            scored.append((total_score, doc))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [doc for _, doc in scored[:k]]
