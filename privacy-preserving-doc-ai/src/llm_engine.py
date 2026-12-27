@@ -55,12 +55,20 @@ def list_groq_models(api_key: str) -> List[str]:
             for m in data.get("data", [])
             if m.get("active", True) and not any(s in m["id"].lower() for s in skip_terms)
         ]
-        models.sort(
-            key=lambda mid: (
-                0 if "llama" in mid.lower() else (1 if ("mistral" in mid.lower() or "qwen" in mid.lower()) else 2),
-                mid,
-            )
-        )
+        # Prioritize high-quota, stable Llama models first so free-tier demos avoid tight TPM limits
+        def _rank(mid: str) -> tuple[int, str]:
+            low = mid.lower()
+            if "llama-3.1-8b-instant" in low:
+                return (0, mid)
+            if "llama-3.3-70b" in low:
+                return (1, mid)
+            if "llama" in low:
+                return (2, mid)
+            if "mistral" in low or "qwen" in low:
+                return (3, mid)
+            return (4, mid)
+
+        models.sort(key=_rank)
         return models if models else fallback
     except Exception:
         return fallback
@@ -88,17 +96,17 @@ class LocalLLMEngine:
         self.temperature = temperature
         self.backend = backend.lower()
         self.base_url = base_url or os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+        self._api_key = api_key or os.getenv("GROQ_API_KEY", "")
 
         if self.backend == "groq":
             from langchain_groq import ChatGroq
 
-            key = api_key or os.getenv("GROQ_API_KEY", "")
-            if not key:
+            if not self._api_key:
                 raise ValueError("GROQ_API_KEY is required when backend='groq'.")
             self.llm = ChatGroq(
                 model=model_name,
                 temperature=temperature,
-                api_key=key,
+                api_key=self._api_key,
             )
         else:
             self.llm = ChatOllama(
@@ -123,11 +131,34 @@ class LocalLLMEngine:
         chain = prompt | self.llm
 
         t0 = time.perf_counter()
-        result = chain.invoke({"context": context_block, "question": sanitized_query})
+        active_model = self.model_name
+        try:
+            result = chain.invoke({"context": context_block, "question": sanitized_query})
+        except Exception as exc:
+            # On Groq 429 RateLimitError, automatically fall back to a secondary active model
+            if self.backend == "groq" and "ratelimit" in type(exc).__name__.lower():
+                from langchain_groq import ChatGroq
+
+                candidates = [m for m in list_groq_models(self._api_key) if m != self.model_name]
+                result = None
+                last_err = exc
+                for fallback_model in candidates[:2]:
+                    try:
+                        fb_llm = ChatGroq(model=fallback_model, temperature=self.temperature, api_key=self._api_key)
+                        result = (prompt | fb_llm).invoke({"context": context_block, "question": sanitized_query})
+                        active_model = fallback_model
+                        break
+                    except Exception as fb_exc:
+                        last_err = fb_exc
+                if result is None:
+                    raise last_err
+            else:
+                raise
+
         elapsed = round(time.perf_counter() - t0, 2)
 
         return LLMResponse(
             content=str(result.content).strip(),
-            model_name=f"{self.backend}:{self.model_name}",
+            model_name=f"{self.backend}:{active_model}",
             latency_seconds=elapsed,
         )
