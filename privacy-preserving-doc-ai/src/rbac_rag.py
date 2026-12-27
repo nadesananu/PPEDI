@@ -282,6 +282,11 @@ class RBACVectorStore:
         syn_terms = [s for t in q_terms for s in synonyms.get(t, [])]
         q_vec = self.embeddings.embed_query(query)
 
+        wants_address = any(w in q_low for w in ("address", "street", "location", "contact", "telephone", "phone", "notice"))
+        addr_block_re = re.compile(
+            r"(\b\d{2,5}\s+[a-z0-9.\s]{2,30}\b(street|st\.|avenue|ave\.|square|boulevard|blvd|road|rd\.|drive|plaza|lane|parkway)\b|\b\d{5}(?:-\d{4})?\b|attn:|telephone:)"
+        )
+
         scored: List[Tuple[float, Document]] = []
         for doc, vec in allowed_pool:
             cid = str(doc.metadata.get("chunk_id", ""))
@@ -298,7 +303,16 @@ class RBACVectorStore:
             phrase_hits = sum(1 for bg in q_bigrams if bg in text_low)
             phrase_bonus = min(phrase_hits * 0.65, 1.5)
 
-            total_score = vec_score + chroma_bonus + (term_score * 0.9) + syn_bonus + phrase_bonus
+            # Strong boost when query asks for an address/contact and chunk contains an actual street/ZIP/Attn block
+            addr_bonus = 0.0
+            if wants_address:
+                addr_matches = len(addr_block_re.findall(text_low))
+                if addr_matches >= 2:
+                    addr_bonus = 1.6
+                elif addr_matches == 1:
+                    addr_bonus = 0.7
+
+            total_score = vec_score + chroma_bonus + (term_score * 0.9) + syn_bonus + phrase_bonus + addr_bonus
             scored.append((total_score, doc))
 
         scored.sort(key=lambda item: item[0], reverse=True)

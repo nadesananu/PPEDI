@@ -152,10 +152,12 @@ class LocalLLMEngine:
 
             if not self._api_key:
                 raise ValueError("GROQ_API_KEY is required when backend='groq'.")
+            extra_kwargs = {"reasoning_effort": "low"} if "gpt-oss" in model_name.lower() else {}
             self.llm = ChatGroq(
                 model=model_name,
                 temperature=temperature,
-                max_tokens=512,
+                max_tokens=2048,
+                model_kwargs=extra_kwargs,
                 api_key=self._api_key,
             )
         elif self.backend == "gemini":
@@ -217,10 +219,12 @@ class LocalLLMEngine:
                     last_err = exc
                     for fallback_model in candidates[:2]:
                         try:
+                            fb_extra = {"reasoning_effort": "low"} if "gpt-oss" in fallback_model.lower() else {}
                             fb_llm = ChatGroq(
                                 model=fallback_model,
                                 temperature=self.temperature,
-                                max_tokens=512,
+                                max_tokens=2048,
+                                model_kwargs=fb_extra,
                                 api_key=self._api_key,
                             )
                             result = (prompt | fb_llm).invoke({"context": context_block, "question": sanitized_query})
