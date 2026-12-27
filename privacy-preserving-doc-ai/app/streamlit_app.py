@@ -318,7 +318,18 @@ def _run_pipeline_query(q_text: str) -> None:
         audit_logger=audit_logger,
     )
     with st.spinner(f"Running RBAC pre-filter → Presidio PII masking → {selected_model}..."):
-        res = pipeline.ask(query=q_text, user_role=selected_role)
+        try:
+            res = pipeline.ask(query=q_text, user_role=selected_role)
+        except Exception as exc:
+            err_name = type(exc).__name__
+            if "ratelimit" in err_name.lower() or "429" in str(exc):
+                st.warning(
+                    "⏳ **Groq free-tier rate limit reached** for this model (even after automatic fallback). "
+                    "Please wait ~30–60 seconds and try again, or switch models in **⚙️ AI Inference**."
+                )
+            else:
+                st.error(f"Inference error ({err_name}). Please check your model selection or API key in **⚙️ AI Inference**.")
+            return
         for e in (res.audit_entries or ([res.audit_entry] if res.audit_entry else [])):
             db.record_audit_entry(e)
         if res.allowed:
