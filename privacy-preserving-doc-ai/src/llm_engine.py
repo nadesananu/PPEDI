@@ -55,18 +55,23 @@ def list_groq_models(api_key: str) -> List[str]:
             for m in data.get("data", [])
             if m.get("active", True) and not any(s in m["id"].lower() for s in skip_terms)
         ]
-        # Prioritize high-quota, stable Llama models first so free-tier demos avoid tight TPM limits
+        # Prioritize strong English/reasoning open-weights models with high Groq quotas;
+        # push Arabic-centric allam-2-7b to the very bottom so fallback never picks it over gpt-oss / qwen
         def _rank(mid: str) -> tuple[int, str]:
             low = mid.lower()
-            if "llama-3.1-8b-instant" in low:
+            if "gpt-oss-20b" in low:
                 return (0, mid)
-            if "llama-3.3-70b" in low:
+            if "gpt-oss-120b" in low:
                 return (1, mid)
-            if "llama" in low:
+            if "qwen" in low:
                 return (2, mid)
-            if "mistral" in low or "qwen" in low:
+            if "llama-3.3" in low or "llama-4" in low or "llama" in low:
                 return (3, mid)
-            return (4, mid)
+            if "mistral" in low:
+                return (4, mid)
+            if "allam" in low:
+                return (99, mid)
+            return (5, mid)
 
         models.sort(key=_rank)
         return models if models else fallback
