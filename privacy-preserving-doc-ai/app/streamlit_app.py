@@ -348,8 +348,8 @@ def _run_pipeline_query(q_text: str) -> None:
     )
     with st.spinner(f"Running RBAC pre-filter → Presidio PII masking → {selected_model}..."):
         try:
-            # Use k=3 minimal chunks on Groq free tier to stay well below per-minute token limits
-            top_k = 3 if backend == "groq" else 4
+            # Retrieve top 5 minimal chunks (data minimization: 3-5 chunks) for stronger recall on long 100-page PDFs
+            top_k = 5
             res = pipeline.ask(query=q_text, user_role=selected_role, k=top_k)
         except Exception as exc:
             err_name = type(exc).__name__
