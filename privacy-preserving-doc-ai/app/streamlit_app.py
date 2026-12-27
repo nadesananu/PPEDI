@@ -27,7 +27,12 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.audit_logger import ROLE_TO_USER_ID, TamperEvidentAuditLogger
 from src.db import PPEDIDatabase
-from src.llm_engine import LocalLLMEngine, is_ollama_available, list_groq_models
+from src.llm_engine import (
+    LocalLLMEngine,
+    is_ollama_available,
+    list_gemini_models,
+    list_groq_models,
+)
 from src.pii_protector import PIIProtector
 from src.pipeline import PrivacyPreservingDocPipeline
 from src.rbac_rag import (
@@ -167,24 +172,47 @@ with st.sidebar.expander("👤 Role & Access", expanded=True):
 # 2. Inference Expander (collapsed by default to keep sidebar clean)
 with st.sidebar.expander("⚙️ AI Inference", expanded=False):
     ollama_up = is_ollama_available()
-    default_backend_idx = 0 if ollama_up else 1
+    gemini_api_key = _get_secret("GEMINI_API_KEY", "")
+    groq_api_key = _get_secret("GROQ_API_KEY", "")
+
+    if ollama_up:
+        default_backend_idx = 0
+    elif gemini_api_key:
+        default_backend_idx = 1
+    else:
+        default_backend_idx = 2
+
     backend_choice = st.radio(
         "Mode",
         options=[
             "Local Ollama (On-Premise)",
-            "Hybrid Sanitized Cloud (Groq)",
+            "Hybrid Sanitized Cloud (Google Gemini Free)",
+            "Hybrid Sanitized Cloud (Groq Free)",
         ],
         index=default_backend_idx,
     )
-    groq_api_key = _get_secret("GROQ_API_KEY", "")
     if backend_choice.startswith("Local Ollama"):
         backend = "ollama"
+        active_api_key = None
         _model_options = ["mistral:7b", "llama3.2:3b", "llama3.2:1b"]
         _default_model = _get_secret("DEFAULT_LLM_MODEL", "mistral:7b")
         _default_idx = _model_options.index(_default_model) if _default_model in _model_options else 0
         selected_model = st.selectbox("Local Model", options=_model_options, index=_default_idx)
         if not ollama_up:
             st.warning("Local Ollama not running on port 11434. Use Hybrid Sanitized Cloud on Streamlit Cloud.")
+    elif "Gemini" in backend_choice:
+        backend = "gemini"
+        if not gemini_api_key:
+            gemini_api_key = st.text_input(
+                "Gemini API Key (Free at aistudio.google.com)",
+                type="password",
+                help="Configure GEMINI_API_KEY in Streamlit Secrets. Only Presidio-masked text is sent.",
+            )
+        else:
+            st.caption("🔑 Gemini API key loaded securely from `st.secrets`.")
+        active_api_key = gemini_api_key
+        gemini_models = list_gemini_models(gemini_api_key)
+        selected_model = st.selectbox("Sanitized Cloud Model", options=gemini_models, index=0)
     else:
         backend = "groq"
         if not groq_api_key:
@@ -195,6 +223,7 @@ with st.sidebar.expander("⚙️ AI Inference", expanded=False):
             )
         else:
             st.caption("🔑 Groq API key loaded securely from `st.secrets`.")
+        active_api_key = groq_api_key
         groq_models = list_groq_models(groq_api_key)
         selected_model = st.selectbox("Sanitized Cloud Model", options=groq_models, index=0)
 
@@ -302,14 +331,14 @@ def _run_pipeline_query(q_text: str) -> None:
             "Refresh the page to start a new session or run locally with Ollama."
         )
         return
-    if backend == "groq" and not groq_api_key:
-        st.error("GROQ_API_KEY is not configured in `st.secrets` (or open **⚙️ AI Inference** in the sidebar).")
+    if backend in {"groq", "gemini"} and not active_api_key:
+        st.error(f"{backend.upper()}_API_KEY is not configured in `st.secrets` (or open **⚙️ AI Inference** in the sidebar).")
         return
 
     llm_engine = LocalLLMEngine(
         model_name=selected_model,
         backend=backend,
-        api_key=groq_api_key if backend == "groq" else None,
+        api_key=active_api_key if backend in {"groq", "gemini"} else None,
     )
     pipeline = PrivacyPreservingDocPipeline(
         vector_store=vector_store,
@@ -319,7 +348,9 @@ def _run_pipeline_query(q_text: str) -> None:
     )
     with st.spinner(f"Running RBAC pre-filter → Presidio PII masking → {selected_model}..."):
         try:
-            res = pipeline.ask(query=q_text, user_role=selected_role)
+            # Use k=3 minimal chunks on Groq free tier to stay well below per-minute token limits
+            top_k = 3 if backend == "groq" else 4
+            res = pipeline.ask(query=q_text, user_role=selected_role, k=top_k)
         except Exception as exc:
             err_name = type(exc).__name__
             if "ratelimit" in err_name.lower() or "429" in str(exc):
