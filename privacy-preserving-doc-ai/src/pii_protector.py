@@ -27,6 +27,10 @@ HARD_REDACT_MAP: Dict[str, str] = {
     "FINANCIAL_ACCOUNT": "[REDACTED_ACCT]",
     "PHONE_NUMBER": "[REDACTED_PHONE]",
     "EMAIL_ADDRESS": "[REDACTED_EMAIL]",
+    # PDPA Telecommunications & Email Metadata Protections
+    "VOICE_CALL_RECORD": "[REDACTED_VOICE_RECORD]",
+    "CALL_DETAIL": "[REDACTED_CDR]",
+    "EMAIL_HEADER": "[REDACTED_EMAIL_HEADER]",
 }
 
 # Entities replaced with consistent reversible semantic placeholders
@@ -34,6 +38,7 @@ PLACEHOLDER_PREFIX: Dict[str, str] = {
     "ORGANIZATION": "ORG",
     "VENDOR_NAME": "VENDOR",
     "CLIENT_NAME": "CLIENT",
+    "CUSTOMER_NAME": "CUSTOMER",
     "LANDLORD_NAME": "LANDLORD",
     "PROPERTY_ADDR": "PROPERTY",
     "PERSON": "PERSON",
@@ -51,11 +56,11 @@ PLACEHOLDER_PREFIX: Dict[str, str] = {
 
 # Which placeholder prefixes each role is allowed to re-hydrate locally
 ROLE_REHYDRATION_ALLOWLIST: Dict[str, Set[str]] = {
-    "Admin": {"ORG", "VENDOR", "CLIENT", "LANDLORD", "PROPERTY", "PERSON", "EMP", "PATIENT", "TAX", "IP", "SYSTEM", "PROJECT", "SALARY", "REV", "AMOUNT", "LOCATION"},
+    "Admin": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "LANDLORD", "PROPERTY", "PERSON", "EMP", "PATIENT", "TAX", "IP", "SYSTEM", "PROJECT", "SALARY", "REV", "AMOUNT", "LOCATION"},
     "HR_Manager": {"EMP", "PERSON", "SALARY", "ORG", "LOCATION"},
-    "Sales_Ops": {"ORG", "VENDOR", "CLIENT", "LANDLORD", "PROPERTY", "PERSON", "AMOUNT", "LOCATION"},
-    "Finance_Manager": {"ORG", "VENDOR", "CLIENT", "PROJECT", "REV", "AMOUNT", "TAX", "PERSON", "LOCATION"},
-    "Compliance_Officer": {"IP", "SYSTEM", "PERSON", "ORG"},
+    "Sales_Ops": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "LANDLORD", "PROPERTY", "PERSON", "AMOUNT", "LOCATION"},
+    "Finance_Manager": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "PROJECT", "REV", "AMOUNT", "TAX", "PERSON", "LOCATION"},
+    "Compliance_Officer": {"IP", "SYSTEM", "PERSON", "CUSTOMER", "ORG"},
     "Clinician": {"PATIENT", "PERSON"},
     "Regular_Staff": {"ORG", "LOCATION"},
 }
@@ -76,8 +81,8 @@ class LocalTokenVault:
     def get_or_create_token(self, prefix: str, raw_value: str) -> str:
         # Normalize possessive "'s" / whitespace so "Priya Nair" and "Priya Nair's" map to the same token
         clean_val = re.sub(r"(?:'s|’s)$", "", raw_value.strip())
-        # Unify person-like prefixes (PERSON / EMP / PATIENT) so query & doc share the same token
-        canon_group = "PERSON_GROUP" if prefix in {"PERSON", "EMP", "PATIENT"} else prefix
+        # Unify person-like prefixes (PERSON / EMP / PATIENT / CUSTOMER) so query & doc share the same token
+        canon_group = "PERSON_GROUP" if prefix in {"PERSON", "EMP", "PATIENT", "CUSTOMER"} else prefix
         norm_key = (canon_group, clean_val.lower())
         if norm_key in self._value_to_token:
             return self._value_to_token[norm_key]
@@ -166,6 +171,7 @@ class PIIProtector:
             ]),
             ("IP_ADDRESS", [
                 Pattern("ipv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", 0.96),
+                Pattern("ipv6", r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b", 0.95),
             ]),
             ("SYSTEM_NAME", [
                 Pattern("snake_system", r"\b[a-z]+_[a-z]+_(?:prod|staging|dev|db)\b", 0.95),
@@ -198,11 +204,37 @@ class PIIProtector:
             ("EMPLOYEE_NAME", [
                 Pattern("emp_label", r"(?<=Employee:[ \t])[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+", 0.97),
             ]),
+            ("CUSTOMER_NAME", [
+                Pattern("customer_name_label", r"(?<=Customer Name:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.98),
+                Pattern("customer_label", r"(?<=Customer:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.97),
+                Pattern("subscriber_label", r"(?<=Subscriber:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
+                Pattern("caller_name_label", r"(?<=Caller Name:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
+            ]),
             ("PATIENT_NAME", [
                 Pattern("patient_label", r"(?<=Patient:[ \t])[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+", 0.97),
             ]),
+            ("EMAIL_ADDRESS", [
+                Pattern("email_std", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", 0.98),
+            ]),
             ("PHONE_NUMBER", [
+                Pattern("phone_intl", r"(?<!\w)\+\d{1,3}[\s-]?(?:\(\d{1,4}\)[\s-]?)?\d{2,4}[\s-]?\d{3,4}(?:[\s-]?\d{3,4})?\b", 0.96),
+                Pattern("phone_us_area", r"\b(?:\(\d{3}\)\s*|\d{3}[-.\s])\d{3}[-.\s]\d{4}\b", 0.95),
+                Pattern("phone_my_sg_local", r"\b01\d[-.\s]?\d{3,4}[-.\s]?\d{4}\b", 0.95),
+                Pattern("phone_sg_8digit", r"\b[689]\d{3}[\s-]?\d{4}\b", 0.85),
+                Pattern("phone_labeled", r"(?i)\b(?:Customer Phone|Employee Phone|Contact No|Telephone|Mobile|Phone|Tel):[ \t]*[+\d()\s-]{7,20}", 0.97),
                 Pattern("phone_simple", r"\b\d{3}-\d{4}\b", 0.90),
+            ]),
+            ("VOICE_CALL_RECORD", [
+                Pattern("voice_record_label", r"(?i)\b(?:Voice Call Records?|Call Recordings?|Audio Recordings?|Voice Logs?):[ \t]*[^\n|]+", 0.98),
+                Pattern("voice_record_file", r"\b[A-Za-z0-9_.-]+\.(?:wav|mp3|m4a|ogg|flac)\b", 0.96),
+                Pattern("voice_record_id", r"\b(?:VCR|REC|VOICE)[-_]\d{4,12}(?:[-_]\d{2,6})?\b", 0.95),
+            ]),
+            ("CALL_DETAIL", [
+                Pattern("cdr_label", r"(?i)\b(?:Call Detail Records?|Call Details?|CDR ID|CDR|Call Logs?|Caller ID|Dialed Number|Call Duration):[ \t]*[^\n|]+", 0.98),
+                Pattern("cdr_id", r"\b(?:CDR|CALL)[-_](?:ID[-_])?\d{4,12}(?:[-_]\d{2,6})?\b", 0.96),
+            ]),
+            ("EMAIL_HEADER", [
+                Pattern("email_header_lines", r"(?im)^(?:Message-ID|Received|Return-Path|X-Originating-IP|X-Forwarded-For|DKIM-Signature|Authentication-Results|Delivered-To|Reply-To|Email Headers?):[ \t]*[^\n]+", 0.98),
             ]),
         ]
 
@@ -243,8 +275,9 @@ class PIIProtector:
             "US_SSN", "BANK_ACCOUNT", "FINANCIAL_ACCOUNT", "MEDICAL_MRN", "DOB_FIELD",
             "TAX_ID", "IP_ADDRESS", "SYSTEM_NAME", "PROJECT_NAME",
             "SALARY_AMOUNT", "REVENUE_AMOUNT", "CONTRACT_AMOUNT",
-            "VENDOR_NAME", "CLIENT_NAME", "LANDLORD_NAME", "PROPERTY_ADDR",
+            "VENDOR_NAME", "CLIENT_NAME", "CUSTOMER_NAME", "LANDLORD_NAME", "PROPERTY_ADDR",
             "EMPLOYEE_NAME", "PATIENT_NAME",
+            "VOICE_CALL_RECORD", "CALL_DETAIL", "EMAIL_HEADER",
             "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION",
         ]
 
@@ -261,7 +294,7 @@ class PIIProtector:
             if ent.label_ == "ORG":
                 # Avoid masking standard framework acronyms or short legal/generic terms
                 if ent.text.strip().upper() in {
-                    "SOC2", "SOC 2", "GDPR", "HIPAA", "SLA", "MSA", "HVAC", "BID", "IP", "AI", "LLM", "PDF",
+                    "SOC2", "SOC 2", "GDPR", "HIPAA", "PDPA", "CDR", "SLA", "MSA", "HVAC", "BID", "IP", "AI", "LLM", "PDF",
                     "EIN", "GSTIN", "JSON", "MARKDOWN", "CLIENT", "CONTRACTOR", "TENANT", "LANDLORD",
                 }:
                     continue
@@ -277,6 +310,17 @@ class PIIProtector:
         # Also catch simple medical street addresses
         for m in re.finditer(r"(?<=Address:\s)[^\n]+", text):
             results.append(RecognizerResult(entity_type="LOCATION", start=m.start(), end=m.end(), score=0.95))
+
+        # Ignore common legal/document heading false positives from small NER models
+        ignore_phrases = {
+            "intellectual property", "email", "sla delivery time", "payment terms",
+            "termination", "non-compete", "restrictive covenant", "owner trustee",
+            "cancellation penalty", "normalized price index", "unit price", "warranty",
+        }
+        results = [
+            r for r in results
+            if text[r.start:r.end].strip().lower() not in ignore_phrases
+        ]
 
         resolved = self._resolve_overlaps(results)
 
