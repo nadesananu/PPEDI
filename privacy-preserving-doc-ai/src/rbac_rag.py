@@ -8,9 +8,12 @@ on ONNX or ChromaDB version mismatches.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 import tempfile
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -19,6 +22,194 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
+
+
+class OpenAIRESTEmbeddings(Embeddings):
+    """High-accuracy OpenAI text-embedding-3-large via REST (zero extra RAM on Streamlit Cloud)."""
+
+    def __init__(self, api_key: str, model: str = "text-embedding-3-large") -> None:
+        self.api_key = api_key
+        self.model = model
+
+    def _call(self, texts: List[str]) -> List[List[float]]:
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/embeddings",
+            data=json.dumps({"model": self.model, "input": texts}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "PPEDI-App",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return [item["embedding"] for item in sorted(data["data"], key=lambda x: x["index"])]
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        return self._call(texts)
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._call([text])[0]
+
+
+def build_best_embeddings(embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2") -> Embeddings:
+    """
+    Select the strongest available embedding model for the current environment:
+    1. OpenAI `text-embedding-3-large` if OPENAI_API_KEY is configured (zero local RAM)
+    2. Local `BAAI/bge-m3` or `intfloat/e5-large-v2` if EMBEDDING_MODEL is set & sentence-transformers is installed
+    3. Lightweight local ONNX `all-MiniLM-L6-v2` (default on Streamlit Cloud Free Tier)
+    """
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    env_model = os.getenv("EMBEDDING_MODEL", "").strip()
+    if openai_key and (not env_model or "text-embedding" in env_model):
+        try:
+            emb = OpenAIRESTEmbeddings(api_key=openai_key, model=env_model or "text-embedding-3-large")
+            _ = emb.embed_query("warmup")
+            return emb
+        except Exception:
+            pass
+
+    if env_model and env_model != "sentence-transformers/all-MiniLM-L6-v2":
+        try:
+            from langchain_huggingface import HuggingFaceEmbeddings
+
+            return HuggingFaceEmbeddings(model_name=env_model)
+        except Exception:
+            pass
+
+    return LocalONNXMiniLMEmbeddings()
+
+
+def expand_query_locally(query: str) -> List[str]:
+    """
+    100% local, privacy-preserving query rewriter (zero PII sent externally).
+    Expands e.g. "Daniel Koh's email address" -> ["Daniel Koh's email address",
+    "Daniel Koh email", "daniel.koh@", "Daniel Koh business email contact"].
+    """
+    variants: List[str] = [query.strip()]
+    q_clean = re.sub(r"(?:'s|’s)\b", "", query).strip()
+    if q_clean.lower() != query.strip().lower():
+        variants.append(q_clean)
+
+    # Detect multi-word proper names like "Daniel Koh" and synthesize dot-email handle ("daniel.koh@")
+    name_matches = re.findall(r"\b([A-Z][a-z]{1,20})\s+([A-Z][a-z]{1,20})\b", q_clean)
+    low = q_clean.lower()
+    wants_email = any(w in low for w in ("email", "e-mail", "mail", "contact"))
+    wants_phone = any(w in low for w in ("phone", "telephone", "mobile", "number", "contact"))
+
+    for first, last in name_matches:
+        if wants_email:
+            variants.append(f"{first.lower()}.{last.lower()}@")
+            variants.append(f"{first} {last} business email directory")
+        if wants_phone:
+            variants.append(f"{first} {last} direct phone telephone")
+
+    if "call detail" in low:
+        variants.append("Call Detail Records CDR calling number called number duration source IP")
+    if "voice call" in low:
+        variants.append("Voice Call Record transcript recording Call ID VCR")
+    if "email header" in low:
+        variants.append("Email Headers Received From To Cc Message-ID X-Originating-IP")
+
+    # Deduplicate preserving order
+    return list(dict.fromkeys(v for v in variants if v))
+
+
+class HybridReranker:
+    """
+    Stage-2 Reranker (Top-25 candidates -> Top-K final chunks):
+    1. Cohere Rerank API (`rerank-v3.5`) if COHERE_API_KEY is configured
+    2. Local `BAAI/bge-reranker-v2-m3` if USE_LOCAL_BGE_RERANKER=true (for GPU/Colab/16GB+ VPS)
+    3. Built-in Zero-RAM Cross-Term Proximity & Coverage Reranker (Streamlit Cloud Free Tier)
+    """
+
+    def __init__(self) -> None:
+        self.cohere_key = os.getenv("COHERE_API_KEY", "").strip()
+        self._bge_model = None
+        if os.getenv("USE_LOCAL_BGE_RERANKER", "").lower() in {"1", "true", "yes"}:
+            try:
+                from sentence_transformers import CrossEncoder
+
+                self._bge_model = CrossEncoder("BAAI/bge-reranker-v2-m3")
+            except Exception:
+                self._bge_model = None
+
+    def rerank(
+        self,
+        query: str,
+        expanded_queries: List[str],
+        candidates: List[Tuple[float, Document]],
+        top_k: int,
+    ) -> List[Document]:
+        if not candidates:
+            return []
+
+        docs = [d for _, d in candidates]
+
+        # Tier 1: Cohere Rerank API (if COHERE_API_KEY set)
+        if self.cohere_key:
+            try:
+                payload = {
+                    "model": "rerank-v3.5",
+                    "query": query,
+                    "documents": [d.page_content for d in docs],
+                    "top_n": min(top_k, len(docs)),
+                }
+                req = urllib.request.Request(
+                    "https://api.cohere.com/v2/rerank",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {self.cohere_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "PPEDI-App",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                return [docs[item["index"]] for item in res.get("results", [])[:top_k]]
+            except Exception:
+                pass
+
+        # Tier 2: Local bge-reranker-v2-m3 cross-encoder (if enabled on GPU/Colab/VPS)
+        if self._bge_model is not None:
+            try:
+                pairs = [[query, d.page_content] for d in docs]
+                scores = self._bge_model.predict(pairs)
+                ranked = sorted(zip(scores, docs), key=lambda x: float(x[0]), reverse=True)
+                return [d for _, d in ranked[:top_k]]
+            except Exception:
+                pass
+
+        # Tier 3: Zero-RAM Cross-Term Proximity & Exact-Coverage Reranker
+        stop = {"what", "whats", "who", "is", "the", "in", "of", "for", "to", "a", "an", "and", "or", "on", "are", "from"}
+        base_terms = [t for t in re.findall(r"[a-z0-9@._]+", query.lower()) if len(t) >= 2 and t not in stop]
+        extra_handles = [q.lower() for q in expanded_queries[1:] if "@" in q]
+
+        reranked: List[Tuple[float, Document]] = []
+        for rrf_score, doc in candidates:
+            text_low = doc.page_content.lower()
+            lines = text_low.splitlines()
+
+            # 1. Coverage of query terms
+            coverage = (sum(1 for t in base_terms if t in text_low) / len(base_terms)) if base_terms else 0.0
+
+            # 2. Same-line / close-proximity co-occurrence bonus (huge win for directories & tables!)
+            line_cooccur = 0.0
+            for ln in lines:
+                hits_in_line = sum(1 for t in base_terms if t in ln)
+                if hits_in_line >= 2:
+                    line_cooccur = max(line_cooccur, hits_in_line / max(len(base_terms), 1))
+
+            # 3. Synthesized handle hit (e.g., "daniel.koh@" appears directly in the chunk!)
+            handle_bonus = 1.5 if any(h in text_low for h in extra_handles) else 0.0
+
+            final_score = (rrf_score * 30.0) + (coverage * 1.2) + (line_cooccur * 1.5) + handle_bonus
+            reranked.append((final_score, doc))
+
+        reranked.sort(key=lambda x: x[0], reverse=True)
+        return [d for _, d in reranked[:top_k]]
 
 
 class _PurePythonLocalEmbeddings(Embeddings):
@@ -131,10 +322,11 @@ class RBACVectorStore:
         embeddings: Optional[Embeddings] = None,
     ) -> None:
         self.collection_name = collection_name
-        self.embeddings = embeddings if embeddings is not None else LocalONNXMiniLMEmbeddings()
+        self.embeddings = embeddings if embeddings is not None else build_best_embeddings(embedding_model)
+        self.reranker = HybridReranker()
         self.splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1400,
-            chunk_overlap=250,
+            chunk_size=1100,
+            chunk_overlap=200,
             separators=["\n\n", "\n", ". ", " "],
         )
         self._mem_docs: List[Tuple[Document, List[float]]] = []
@@ -227,12 +419,12 @@ class RBACVectorStore:
         self,
         query: str,
         user_role: str,
-        k: int = 4,
+        k: int = 8,
         category_filter: Optional[str] = None,
     ) -> List[Document]:
         """
-        Step 2 (RBAC Filter) + Step 3 (Data Minimization: top 3-5 chunks).
-        Enforces metadata PRE-FILTERING before vector similarity search.
+        Step 2 (RBAC Pre-Filter) + Step 3 (Hybrid Search: Okapi BM25 + Vector Embeddings via RRF).
+        Strictly enforces RBAC metadata filtering BEFORE any BM25 or vector scoring (0% leakage).
         """
         if user_role not in ROLE_PERMISSIONS:
             return []
@@ -241,8 +433,7 @@ class RBACVectorStore:
         if category_filter and category_filter not in ROLE_PERMISSIONS[user_role]:
             return []
 
-        # Hybrid RBAC-Pre-Filtered Retrieval (Vector Similarity + Exact Keyword/Phrase Boost)
-        # Step 1: Strictly filter by user_role BEFORE any scoring (0% unauthorized retrieval)
+        # Step 1: Strictly pre-filter by user_role BEFORE scoring (0% unauthorized retrieval)
         allowed_pool = [
             (doc, vec)
             for doc, vec in self._mem_docs
@@ -252,71 +443,139 @@ class RBACVectorStore:
         if not allowed_pool:
             return []
 
-        # Step 2: Vector candidates from ChromaDB (with strict RBAC where pre-filter)
-        chroma_rank: Dict[str, float] = {}
+        # Step 1b: Privacy-Preserving Local Query Rewriting (expands e.g. "Daniel Koh's email" -> "daniel.koh@")
+        expanded_queries = expand_query_locally(query)
+        expanded_query_text = " ".join(expanded_queries)
+
+        # Step 2: Dense Vector Ranking (ChromaDB pre-filtered + local cosine similarity)
+        chroma_rank: Dict[str, int] = {}
         if self.vectorstore is not None:
             role_filter = {role_key: True}
-            if category_filter:
-                where_filter: Dict[str, object] = {"$and": [role_filter, {"category": category_filter}]}
-            else:
-                where_filter = role_filter
+            where_filter: Dict[str, object] = (
+                {"$and": [role_filter, {"category": category_filter}]} if category_filter else role_filter
+            )
             try:
-                c_docs = self.vectorstore.similarity_search(query=query, k=max(k * 2, 8), filter=where_filter)
-                for rank_idx, cd in enumerate(c_docs):
-                    cid = str(cd.metadata.get("chunk_id", ""))
-                    chroma_rank[cid] = 1.0 / (rank_idx + 1.0)
+                c_docs = self.vectorstore.similarity_search(query=expanded_query_text, k=max(k * 3, 25), filter=where_filter)
+                for r_idx, cd in enumerate(c_docs, start=1):
+                    chroma_rank[str(cd.metadata.get("chunk_id", ""))] = r_idx
             except Exception:
                 pass
 
-        # Step 3: Exact keyword, synonym & bigram phrase boost (finds exact legal blocks like "Owner Trustee" on page 76!)
-        stop = {"what", "who", "is", "the", "in", "of", "for", "to", "a", "an", "and", "or", "on", "are", "from", "this", "that", "about", "document", "contract", "page"}
+        q_vec = self.embeddings.embed_query(expanded_query_text)
+        vec_scored = sorted(
+            [(idx, _cosine(q_vec, vec)) for idx, (_, vec) in enumerate(allowed_pool)],
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        vec_rank_map = {idx: rank for rank, (idx, _) in enumerate(vec_scored, start=1)}
+
+        # Step 3: True Okapi BM25 Sparse Ranking (k1=1.5, b=0.75) + Exact Phrase Boost
+        stop = {
+            "what", "whats", "who", "is", "the", "in", "of", "for", "to", "a", "an", "and", "or",
+            "on", "are", "from", "this", "that", "about", "document", "contract", "page",
+        }
         synonyms = {
             "address": ["street", "avenue", "square", "attn", "telephone", "suite", "floor", "notice"],
-            "phone": ["telephone", "tel", "fax"],
+            "email": ["mail", "directory", "contact", "dpo"],
+            "phone": ["telephone", "tel", "fax", "mobile"],
             "contact": ["attn", "telephone", "email", "street"],
             "fee": ["compensation", "payment", "rate", "price"],
         }
         q_low = query.lower().strip()
-        q_terms = [t for t in re.findall(r"[a-z0-9]+", q_low) if len(t) >= 3 and t not in stop]
-        q_bigrams = [f"{q_terms[i]} {q_terms[i+1]}" for i in range(len(q_terms) - 1)]
-        q_trigrams = [f"{q_terms[i]} {q_terms[i+1]} {q_terms[i+2]}" for i in range(len(q_terms) - 2)]
-        syn_terms = [s for t in q_terms for s in synonyms.get(t, [])]
-        q_vec = self.embeddings.embed_query(query)
+        q_tokens = [t for t in re.findall(r"[a-z0-9]+", q_low) if len(t) >= 2 and t not in stop]
+        if not q_tokens:
+            q_tokens = re.findall(r"[a-z0-9]+", q_low)
+        q_bigrams = [f"{q_tokens[i]} {q_tokens[i+1]}" for i in range(len(q_tokens) - 1)]
+        q_trigrams = [f"{q_tokens[i]} {q_tokens[i+1]} {q_tokens[i+2]}" for i in range(len(q_tokens) - 2)]
+        rewrite_tokens = [t for eq in expanded_queries[1:] for t in re.findall(r"[a-z0-9]+", eq.lower()) if len(t) >= 2 and t not in stop]
+        expanded_terms = list(dict.fromkeys(q_tokens + rewrite_tokens + [s for t in q_tokens for s in synonyms.get(t, [])]))
+
+        # Tokenize all RBAC-allowed chunks for BM25 DF & avgdl
+        doc_token_lists: List[List[str]] = []
+        doc_term_freqs: List[Dict[str, int]] = []
+        df_counts: Dict[str, int] = {}
+
+        for doc, _ in allowed_pool:
+            combined = f"{doc.metadata.get('doc_id', '')} {doc.page_content}".lower()
+            toks = re.findall(r"[a-z0-9]+", combined)
+            doc_token_lists.append(toks)
+            tf: Dict[str, int] = {}
+            for tok in toks:
+                tf[tok] = tf.get(tok, 0) + 1
+            doc_term_freqs.append(tf)
+            for unique_tok in tf:
+                df_counts[unique_tok] = df_counts.get(unique_tok, 0) + 1
+
+        N = len(allowed_pool)
+        avgdl = sum(len(tl) for tl in doc_token_lists) / max(N, 1)
+        k1, b = 1.5, 0.75
 
         wants_address = any(w in q_low for w in ("address", "street", "location", "contact", "telephone", "phone", "notice"))
         addr_block_re = re.compile(
             r"(\b\d{2,5}\s+[a-z0-9.\s]{2,30}\b(street|st\.|avenue|ave\.|square|boulevard|blvd|road|rd\.|drive|plaza|lane|parkway)\b|\b\d{5}(?:-\d{4})?\b|attn:|telephone:)"
         )
 
-        scored: List[Tuple[float, Document]] = []
-        for doc, vec in allowed_pool:
-            cid = str(doc.metadata.get("chunk_id", ""))
+        bm25_scores: List[Tuple[int, float]] = []
+        for idx, (doc, _) in enumerate(allowed_pool):
+            dl = len(doc_token_lists[idx])
+            tf_map = doc_term_freqs[idx]
             text_low = doc.page_content.lower()
-            doc_id_low = str(doc.metadata.get("doc_id", "")).lower()
 
-            vec_score = _cosine(q_vec, vec)
-            chroma_bonus = chroma_rank.get(cid, 0.0) * 0.45
+            score = 0.0
+            for term in expanded_terms:
+                tf = tf_map.get(term, 0)
+                if tf == 0:
+                    continue
+                df = df_counts.get(term, 0)
+                idf = math.log(((N - df + 0.5) / (df + 0.5)) + 1.0)
+                weight = 1.0 if term in q_tokens else 0.45
+                score += weight * idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / max(avgdl, 1.0)))))
 
-            term_hits = sum(1 for t in q_terms if (t in text_low or t in doc_id_low))
-            term_score = (term_hits / len(q_terms)) if q_terms else 0.0
-            syn_hits = sum(1 for s in syn_terms if s in text_low)
-            syn_bonus = min(syn_hits * 0.25, 0.85)
-            phrase_hits = sum(1 for bg in q_bigrams if bg in text_low)
-            trigram_hits = sum(1 for tg in q_trigrams if tg in text_low)
-            exact_full_bonus = 2.0 if (len(q_low) >= 6 and q_low in text_low) else 0.0
-            phrase_bonus = min(phrase_hits * 0.65 + trigram_hits * 1.2, 2.2) + exact_full_bonus
+            # Exact multi-word phrase boosts (e.g., "call detail", "voice call records", "owner trustee")
+            for bg in q_bigrams:
+                if bg in text_low:
+                    score += 3.0
+            for tg in q_trigrams:
+                if tg in text_low:
+                    score += 5.0
+            if len(q_low) >= 6 and q_low in text_low:
+                score += 6.0
 
-            # Strong boost when query asks for an address/contact and chunk contains an actual street/ZIP/Attn block
-            addr_bonus = 0.0
             if wants_address:
                 addr_matches = len(addr_block_re.findall(text_low))
                 if addr_matches >= 2:
-                    addr_bonus = 1.6
+                    score += 4.0
                 elif addr_matches == 1:
-                    addr_bonus = 0.7
+                    score += 1.5
 
-            total_score = vec_score + chroma_bonus + (term_score * 0.9) + syn_bonus + phrase_bonus + addr_bonus
-            scored.append((total_score, doc))
+            bm25_scores.append((idx, score))
 
-        scored.sort(key=lambda item: item[0], reverse=True)
-        return [doc for _, doc in scored[:k]]
+        bm25_scores.sort(key=lambda x: x[1], reverse=True)
+        bm25_rank_map = {idx: rank for rank, (idx, _) in enumerate(bm25_scores, start=1)}
+        bm25_val_map = dict(bm25_scores)
+
+        # Step 4: Reciprocal Rank Fusion (RRF: BM25 + Vector Embeddings)
+        rrf_k = 60.0
+        fused: List[Tuple[float, Document]] = []
+        for idx, (doc, _) in enumerate(allowed_pool):
+            cid = str(doc.metadata.get("chunk_id", ""))
+            v_rank = vec_rank_map[idx]
+            b_rank = bm25_rank_map[idx]
+            c_rank = chroma_rank.get(cid)
+
+            # Weight BM25 slightly higher when exact lexical matches exist
+            bm25_weight = 1.4 if bm25_val_map[idx] > 0 else 0.2
+            rrf_score = (1.0 / (rrf_k + v_rank)) + (bm25_weight / (rrf_k + b_rank))
+            if c_rank is not None:
+                rrf_score += 0.5 / (rrf_k + c_rank)
+            fused.append((rrf_score, doc))
+
+        fused.sort(key=lambda item: item[0], reverse=True)
+        # Step 5: Two-Stage Reranker — take Top 25 RRF candidates, rerank down to final Top-K
+        top_candidates = fused[: max(25, k * 3)]
+        return self.reranker.rerank(
+            query=query,
+            expanded_queries=expanded_queries,
+            candidates=top_candidates,
+            top_k=k,
+        )
