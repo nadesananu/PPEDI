@@ -25,15 +25,13 @@ HARD_REDACT_MAP: Dict[str, str] = {
     "DOB_FIELD": "[REDACTED]",
     "MEDICAL_MRN": "[REDACTED_MRN]",
     "FINANCIAL_ACCOUNT": "[REDACTED_ACCT]",
-    "PHONE_NUMBER": "[REDACTED_PHONE]",
-    "EMAIL_ADDRESS": "[REDACTED_EMAIL]",
-    # PDPA Telecommunications & Email Metadata Protections
+    # PDPA Telecommunications & Email Routing Metadata Protections
     "VOICE_CALL_RECORD": "[REDACTED_VOICE_RECORD]",
     "CALL_DETAIL": "[REDACTED_CDR]",
     "EMAIL_HEADER": "[REDACTED_EMAIL_HEADER]",
 }
 
-# Entities replaced with consistent reversible semantic placeholders
+# Entities replaced with consistent reversible semantic placeholders (stored in AES-256 RAM vault)
 PLACEHOLDER_PREFIX: Dict[str, str] = {
     "ORGANIZATION": "ORG",
     "VENDOR_NAME": "VENDOR",
@@ -44,6 +42,8 @@ PLACEHOLDER_PREFIX: Dict[str, str] = {
     "PERSON": "PERSON",
     "EMPLOYEE_NAME": "EMP",
     "PATIENT_NAME": "PATIENT",
+    "EMAIL_ADDRESS": "EMAIL",
+    "PHONE_NUMBER": "PHONE",
     "TAX_ID": "TAX",
     "IP_ADDRESS": "IP",
     "SYSTEM_NAME": "SYSTEM",
@@ -56,11 +56,11 @@ PLACEHOLDER_PREFIX: Dict[str, str] = {
 
 # Which placeholder prefixes each role is allowed to re-hydrate locally
 ROLE_REHYDRATION_ALLOWLIST: Dict[str, Set[str]] = {
-    "Admin": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "LANDLORD", "PROPERTY", "PERSON", "EMP", "PATIENT", "TAX", "IP", "SYSTEM", "PROJECT", "SALARY", "REV", "AMOUNT", "LOCATION"},
-    "HR_Manager": {"EMP", "PERSON", "SALARY", "ORG", "LOCATION"},
+    "Admin": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "LANDLORD", "PROPERTY", "PERSON", "EMP", "PATIENT", "EMAIL", "PHONE", "TAX", "IP", "SYSTEM", "PROJECT", "SALARY", "REV", "AMOUNT", "LOCATION"},
+    "HR_Manager": {"EMP", "PERSON", "EMAIL", "PHONE", "SALARY", "ORG", "LOCATION"},
     "Sales_Ops": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "LANDLORD", "PROPERTY", "PERSON", "AMOUNT", "LOCATION"},
     "Finance_Manager": {"ORG", "VENDOR", "CLIENT", "CUSTOMER", "PROJECT", "REV", "AMOUNT", "TAX", "PERSON", "LOCATION"},
-    "Compliance_Officer": {"IP", "SYSTEM", "PERSON", "CUSTOMER", "ORG"},
+    "Compliance_Officer": {"IP", "SYSTEM", "PERSON", "CUSTOMER", "EMAIL", "PHONE", "ORG"},
     "Clinician": {"PATIENT", "PERSON"},
     "Regular_Staff": {"ORG", "LOCATION"},
 }
