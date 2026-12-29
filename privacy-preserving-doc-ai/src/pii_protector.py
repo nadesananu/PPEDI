@@ -152,6 +152,7 @@ class PIIProtector:
             ("TAX_ID", [
                 Pattern("ein", r"\b\d{2}-\d{7}\b", 0.95),
                 Pattern("gstin", r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", 0.98),
+                Pattern("sg_uen", r"\b(?:19|20)\d{7}[A-Z]\b", 0.96),
             ]),
             ("BANK_ACCOUNT", [
                 Pattern("bank_ac", r"(?<=Bank A/C:\s)\d{8,16}\b", 0.98),
@@ -209,6 +210,8 @@ class PIIProtector:
                 Pattern("customer_label", r"(?<=Customer:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.97),
                 Pattern("subscriber_label", r"(?<=Subscriber:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
                 Pattern("caller_name_label", r"(?<=Caller Name:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
+                Pattern("caller_label", r"(?<=Caller:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
+                Pattern("agent_label", r"(?<=Agent:[ \t])[A-Z][A-Za-z.'-]+(?:[ \t]+[A-Z][A-Za-z.'-]+)+", 0.96),
             ]),
             ("PATIENT_NAME", [
                 Pattern("patient_label", r"(?<=Patient:[ \t])[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+", 0.97),
@@ -234,7 +237,9 @@ class PIIProtector:
                 Pattern("cdr_id", r"\b(?:CDR|CALL)[-_](?:ID[-_])?\d{4,12}(?:[-_]\d{2,6})?\b", 0.96),
             ]),
             ("EMAIL_HEADER", [
-                Pattern("email_header_lines", r"(?im)^(?:Message-ID|Received|Return-Path|X-Originating-IP|X-Forwarded-For|DKIM-Signature|Authentication-Results|Delivered-To|Reply-To|Email Headers?):[ \t]*[^\n]+", 0.98),
+                Pattern("email_header_lines", r"(?im)^(?:Received|From|To|Cc|Bcc|Return-Path|DKIM-Signature|Authentication-Results|Delivered-To|Reply-To):[ \t]*[^\n]+", 0.98),
+                Pattern("email_header_inline", r"(?i)\b(?:Message-ID|X-Originating-IP|X-Forwarded-For):[ \t]*[^\n|]+", 0.98),
+                Pattern("email_msg_id_angle", r"<[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}>", 0.97),
             ]),
         ]
 
@@ -311,11 +316,21 @@ class PIIProtector:
         for m in re.finditer(r"(?<=Address:\s)[^\n]+", text):
             results.append(RecognizerResult(entity_type="LOCATION", start=m.start(), end=m.end(), score=0.95))
 
-        # Ignore common legal/document heading false positives from small NER models
+        # Ignore common legal/PDPA category headings so Presidio masks ONLY the actual sensitive values,
+        # never the category labels themselves (e.g., "Call Detail Records", "Voice Call Records", "Email Headers")
         ignore_phrases = {
-            "intellectual property", "email", "sla delivery time", "payment terms",
-            "termination", "non-compete", "restrictive covenant", "owner trustee",
-            "cancellation penalty", "normalized price index", "unit price", "warranty",
+            "intellectual property", "email", "email address", "email addresses", "email headers", "email header",
+            "sla delivery time", "payment terms", "termination", "non-compete", "restrictive covenant",
+            "owner trustee", "cancellation penalty", "normalized price index", "unit price", "warranty",
+            "call detail", "call details", "call detail records", "call detail record", "call recording",
+            "voice call records", "voice call record", "personal data", "personal data inventory",
+            "personal data protection", "personal data protection commission", "data intermediary",
+            "data protection officer", "data protection officers", "customer name", "customer employees",
+            "customer employees phone number", "customer employee directory", "ip address", "source ip",
+            "calling number", "called number", "duration", "early termination fee", "monthly fees",
+            "initial term", "services", "sub-processors", "hosted business voice", "secure email gateway",
+            "schedule 1", "schedule 2", "schedule 3", "part a", "part b", "part c", "part d",
+            "part a - call detail records", "part b - voice call record", "part c - email headers",
         }
         results = [
             r for r in results
