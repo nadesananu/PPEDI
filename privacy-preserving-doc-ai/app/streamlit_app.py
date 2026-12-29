@@ -227,6 +227,14 @@ with st.sidebar.expander("⚙️ AI Inference", expanded=False):
         groq_models = list_groq_models(groq_api_key)
         selected_model = st.selectbox("Sanitized Cloud Model", options=groq_models, index=0)
 
+    top_k = st.slider(
+        "Hybrid Search Top-K Chunks (BM25 + Embeddings)",
+        min_value=5,
+        max_value=10,
+        value=8,
+        help="Higher K increases recall across multi-page contracts; uses Okapi BM25 + vector embeddings via Reciprocal Rank Fusion.",
+    )
+
 # 3. Upload Expander (collapsed by default + privacy warning + 5 MB limit + Delete My Uploads)
 with st.sidebar.expander("📄 Upload Documents (Optional)", expanded=False):
     st.warning(
@@ -346,10 +354,8 @@ def _run_pipeline_query(q_text: str) -> None:
         llm_engine=llm_engine,
         audit_logger=audit_logger,
     )
-    with st.spinner(f"Running RBAC pre-filter → Presidio PII masking → {selected_model}..."):
+    with st.spinner(f"Running RBAC pre-filter → Hybrid BM25+Vector (Top-{top_k}) → Presidio PII masking → {selected_model}..."):
         try:
-            # Retrieve top 5 minimal chunks (data minimization: 3-5 chunks) for stronger recall on long 100-page PDFs
-            top_k = 5
             res = pipeline.ask(query=q_text, user_role=selected_role, k=top_k)
         except Exception as exc:
             err_name = type(exc).__name__
@@ -381,18 +387,25 @@ with tab_qa:
     }
 
     cols = st.columns(3)
-    triggered_quick_q = None
-    for i, (label, q_text) in enumerate(quick_queries.items()):
-        if cols[i % 3].button(label, use_container_width=True):
-            st.session_state["query_input"] = q_text
-            triggered_quick_q = q_text
 
-    # Wrap input in st.form so pressing Enter submits cleanly
+    def _select_quick_query(q_str: str) -> None:
+        st.session_state["query_input"] = q_str
+        st.session_state["pending_quick_q"] = q_str
+
+    for i, (label, q_text) in enumerate(quick_queries.items()):
+        cols[i % 3].button(
+            label,
+            use_container_width=True,
+            on_click=_select_quick_query,
+            args=(q_text,),
+        )
+
+    # Bind text_input directly via key="query_input" so every Enter / submit always uses the latest text immediately
     with st.form(key="qa_query_form", clear_on_submit=False):
         f_col1, f_col2 = st.columns([4, 1])
         query_val = f_col1.text_input(
             "Ask a question about internal documents",
-            value=st.session_state["query_input"],
+            key="query_input",
             placeholder="Type a question and press Enter...",
             label_visibility="collapsed",
         )
@@ -403,10 +416,10 @@ with tab_qa:
             disabled=(st.session_state["queries_used"] >= MAX_QUERIES_PER_SESSION),
         )
 
-    if triggered_quick_q:
-        _run_pipeline_query(triggered_quick_q)
+    pending_q = st.session_state.pop("pending_quick_q", None)
+    if pending_q:
+        _run_pipeline_query(pending_q)
     elif submitted:
-        st.session_state["query_input"] = query_val
         _run_pipeline_query(query_val)
 
     # Render latest result with clear Access Denied state OR side-by-side Privacy Proof
