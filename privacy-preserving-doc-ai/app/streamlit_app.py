@@ -36,10 +36,10 @@ from src.llm_engine import (
 from src.pii_protector import PIIProtector
 from src.pipeline import PrivacyPreservingDocPipeline
 from src.rbac_rag import (
-    LocalONNXMiniLMEmbeddings,
     ROLE_PERMISSIONS,
     RBACVectorStore,
     _roles_allowed_for_category,
+    build_best_embeddings,
 )
 
 
@@ -67,13 +67,18 @@ MAX_QUERIES_PER_SESSION = int(_get_secret("MAX_QUERIES_PER_SESSION", "15"))
 
 @st.cache_resource
 def init_stateless_engines():
-    """Cache ONLY stateless ML models (Presidio + ONNX embeddings) — never user data."""
+    """Cache ONLY stateless ML models (Presidio + best available embeddings) — never user data."""
+    # Propagate optional upgrade keys from st.secrets into env for OpenAI embeddings / Cohere Rerank
+    for opt_key in ("OPENAI_API_KEY", "COHERE_API_KEY", "EMBEDDING_MODEL", "USE_LOCAL_BGE_RERANKER"):
+        val = _get_secret(opt_key, "")
+        if val and not os.getenv(opt_key):
+            os.environ[opt_key] = val
     protector = PIIProtector()
-    embeddings = LocalONNXMiniLMEmbeddings()
+    embeddings = build_best_embeddings()
     return protector, embeddings
 
 
-def _build_session_workspace(session_id: str, embeddings: LocalONNXMiniLMEmbeddings):
+def _build_session_workspace(session_id: str, embeddings):
     """Create an isolated per-visitor vector collection, SQLite DB, and audit trail."""
     sess_root = Path(tempfile.gettempdir()) / f"ppedi_session_{session_id}"
     sess_root.mkdir(parents=True, exist_ok=True)
