@@ -83,9 +83,27 @@ class LocalTokenVault:
         clean_val = re.sub(r"(?:'s|’s)$", "", raw_value.strip())
         # Unify person-like prefixes (PERSON / EMP / PATIENT / CUSTOMER) so query & doc share the same token
         canon_group = "PERSON_GROUP" if prefix in {"PERSON", "EMP", "PATIENT", "CUSTOMER"} else prefix
-        norm_key = (canon_group, clean_val.lower())
+        low_val = clean_val.lower()
+        norm_key = (canon_group, low_val)
         if norm_key in self._value_to_token:
             return self._value_to_token[norm_key]
+
+        # Coreference match for multi-word names across PERSON_GROUP and misclassified spaCy ORG table cells
+        # (e.g., query "Daniel Koh" [PERSON] matches PDF table cell "Daniel Koh Boon Teck" [PERSON/CUSTOMER/ORG])
+        if canon_group in {"PERSON_GROUP", "ORG"} and len(low_val.split()) >= 2:
+            candidates_low = [low_val]
+            if low_val.endswith("s") and len(low_val) > 3:
+                candidates_low.append(low_val[:-1])
+            for cand_low in candidates_low:
+                for (grp, existing_low), existing_tok in self._value_to_token.items():
+                    if grp in {"PERSON_GROUP", "ORG"} and (
+                        existing_low == cand_low
+                        or existing_low.startswith(cand_low + " ")
+                        or cand_low.startswith(existing_low + " ")
+                    ):
+                        self._value_to_token[norm_key] = existing_tok
+                        return existing_tok
+
         count = self._counters.get(prefix, 0) + 1
         self._counters[prefix] = count
         token = f"[{prefix}_{count}]"
