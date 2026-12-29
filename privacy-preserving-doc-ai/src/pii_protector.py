@@ -332,10 +332,21 @@ class PIIProtector:
             "schedule 1", "schedule 2", "schedule 3", "part a", "part b", "part c", "part d",
             "part a - call detail records", "part b - voice call record", "part c - email headers",
         }
-        results = [
-            r for r in results
-            if text[r.start:r.end].strip().lower() not in ignore_phrases
-        ]
+        def _should_ignore(r: RecognizerResult) -> bool:
+            raw_span = text[r.start:r.end].strip().lower()
+            no_article = re.sub(r"^(?:the|a|an)\s+", "", raw_span).strip(" .,:;-\n\t")
+            if raw_span in ignore_phrases or no_article in ignore_phrases:
+                return True
+            # For noisy spaCy ORG/PERSON guesses (score < 0.90), also ignore if span contains a protected heading term
+            if r.entity_type in {"ORGANIZATION", "PERSON"} and r.score < 0.90:
+                if any(term in no_article for term in (
+                    "call detail", "voice call", "email header", "personal data", "data intermediary",
+                    "data protection", "employee directory", "schedule ", "part a", "part b", "part c", "part d",
+                )):
+                    return True
+            return False
+
+        results = [r for r in results if not _should_ignore(r)]
 
         resolved = self._resolve_overlaps(results)
 
